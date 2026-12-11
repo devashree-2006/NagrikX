@@ -1,12 +1,10 @@
-
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
   LayoutDashboard,
   FileText,
   PlusCircle,
   Bell,
   UserRound,
-  Settings,
   LogOut,
   Search,
   Menu,
@@ -22,8 +20,25 @@ import {
   ChevronDown,
   ShieldCheck,
   MessageSquare,
+  XCircle,
+  Star,
+  RotateCcw,
+  KeyRound,
+  ExternalLink,
+  Upload,
 } from "lucide-react";
+import API from "./api/axios";
 import "./Dashboard.css";
+import LocationMapPicker from "./components/LocationMapPicker";
+import { EvidenceGallery } from "./components/EvidenceViewer";
+import {
+  NotificationBellButton,
+  NotificationCenterPanel,
+  NotificationPreferencesCard,
+} from "./components/NotificationWidgets";
+import { useUnreadNotifications } from "./hooks/useUnreadNotifications";
+import { useEscapeKey } from "./hooks/useEscapeKey";
+import { formatDate, formatDateTime } from "./utils/complaintFormat";
 
 const navigation = [
   { label: "Overview", icon: LayoutDashboard },
@@ -33,46 +48,505 @@ const navigation = [
   { label: "My Profile", icon: UserRound },
 ];
 
-const stats = [
+const CATEGORY_OPTIONS = [
   {
-    label: "Total Complaints",
-    value: "—",
-    description: "All your submissions",
-    icon: FileText,
-    color: "stat-purple",
+    value: "Roads and Infrastructure",
+    label: "Roads, Potholes & Infrastructure",
+    department: "Public Works Department",
   },
   {
-    label: "Pending",
-    value: "—",
-    description: "Awaiting review",
-    icon: Clock3,
-    color: "stat-orange",
+    value: "Streetlights",
+    label: "Streetlights",
+    department: "Municipal Electrical Department",
   },
   {
-    label: "In Progress",
-    value: "—",
-    description: "Being addressed",
-    icon: AlertCircle,
-    color: "stat-blue",
+    value: "Water Supply",
+    label: "Water Supply",
+    department: "Water Supply Department",
   },
   {
-    label: "Resolved",
-    value: "—",
-    description: "Successfully closed",
-    icon: CheckCircle2,
-    color: "stat-green",
+    value: "Drainage",
+    label: "Drainage & Sewage",
+    department: "Drainage Department",
+  },
+  {
+    value: "Sanitation and Waste",
+    label: "Garbage & Sanitation",
+    department: "Sanitation Department",
+  },
+  {
+    value: "Public Safety",
+    label: "Public Infrastructure & Safety",
+    department: "Public Safety Department",
+  },
+  {
+    value: "Electricity",
+    label: "Electricity-Related Civic Issues",
+    department: "Electricity Department",
+  },
+  {
+    value: "Other",
+    label: "Other Civic Problems",
+    department: "Municipal Administration",
   },
 ];
 
-function Dashboard({ user, onBack }) {
+const DEPARTMENT_OPTIONS = Array.from(
+  new Set(CATEGORY_OPTIONS.map((item) => item.department))
+);
+
+const STATUS_BADGE_MAP = {
+  Submitted: "c-badge-submitted",
+  "Under Review": "c-badge-submitted",
+  "Under Verification": "c-badge-submitted",
+  Verified: "c-badge-submitted",
+  Assigned: "c-badge-progress",
+  "In Progress": "c-badge-progress",
+  "Resolution Submitted": "c-badge-review",
+  "Verified Resolved": "c-badge-resolved",
+  Resolved: "c-badge-resolved",
+  Escalated: "c-badge-escalated",
+  Reopened: "c-badge-reopened",
+  Rejected: "c-badge-rejected",
+};
+
+function CitizenStatusBadge({ status }) {
+  return (
+    <span className={`c-badge ${STATUS_BADGE_MAP[status] || "c-badge-submitted"}`}>
+      {status}
+    </span>
+  );
+}
+
+function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
   const [activePage, setActivePage] = useState("Overview");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const { unreadCount, setUnreadCount } = useUnreadNotifications();
+
+  // Overview & Complaint list states
+  const [overviewStats, setOverviewStats] = useState({
+    total: 0,
+    pending: 0,
+    inProgress: 0,
+    resolved: 0,
+    rejected: 0,
+  });
+  const [recentComplaints, setRecentComplaints] = useState([]);
+  const [myComplaints, setMyComplaints] = useState([]);
+  const [pagination, setPagination] = useState({ page: 1, totalPages: 1, total: 0 });
+  const [filters, setFilters] = useState({
+    search: "",
+    status: "All",
+    category: "All",
+    dateFrom: "",
+    dateTo: "",
+    page: 1,
+  });
+  const [loadingList, setLoadingList] = useState(false);
+  const [pageBanner, setPageBanner] = useState({ type: "", text: "" });
+
+  // Submit complaint state
+  const [formState, setFormState] = useState({
+    title: "",
+    category: "",
+    department: "",
+    location: "",
+    administrativeArea: "",
+    description: "",
+    latitude: null,
+    longitude: null,
+  });
+  const [selectedFiles, setSelectedFiles] = useState([]);
+  const [submittingComplaint, setSubmittingComplaint] = useState(false);
+  const [submitMessage, setSubmitMessage] = useState({ type: "", text: "", complaintId: "" });
+
+  // Detail modal & lifecycle state
+  const [detailComplaint, setDetailComplaint] = useState(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [infoReply, setInfoReply] = useState("");
+  const [feedbackRating, setFeedbackRating] = useState(5);
+  const [feedbackSatisfied, setFeedbackSatisfied] = useState(true);
+  const [feedbackComment, setFeedbackComment] = useState("");
+  const [showReopenForm, setShowReopenForm] = useState(false);
+  const [reopenReason, setReopenReason] = useState("");
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
+  const [modalNotice, setModalNotice] = useState({ type: "", text: "" });
+
+  useEscapeKey(Boolean(detailComplaint || loadingDetail), () => {
+    setDetailComplaint(null);
+    setLoadingDetail(false);
+  });
+
+  // Profile & password state
+  const [profileForm, setProfileForm] = useState({
+    name: user?.name || "",
+    phone: user?.phone || "",
+  });
+  const [profileNotice, setProfileNotice] = useState({ type: "", text: "" });
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [passwordForm, setPasswordForm] = useState({
+    currentPassword: "",
+    newPassword: "",
+    confirmPassword: "",
+  });
+  const [passwordNotice, setPasswordNotice] = useState({ type: "", text: "" });
+  const [savingPassword, setSavingPassword] = useState(false);
 
   const selectPage = (page) => {
     setActivePage(page);
     setSidebarOpen(false);
+    setPageBanner({ type: "", text: "" });
   };
+
+  const loadOverview = useCallback(async () => {
+    try {
+      const res = await API.get("/complaints/overview");
+      setOverviewStats(res.data.stats || {});
+      setRecentComplaints(res.data.recentComplaints || []);
+    } catch (err) {
+      setPageBanner({
+        type: "error",
+        text: err.response?.data?.message || "Unable to load complaint overview.",
+      });
+    }
+  }, []);
+
+  const loadMyComplaints = useCallback(
+    async (customFilters) => {
+      const active = customFilters || filters;
+      try {
+        setLoadingList(true);
+        const params = { page: active.page, limit: 10 };
+        if (active.search.trim()) params.search = active.search.trim();
+        if (active.status !== "All") params.status = active.status;
+        if (active.category !== "All") params.category = active.category;
+        if (active.dateFrom) params.dateFrom = active.dateFrom;
+        if (active.dateTo) params.dateTo = active.dateTo;
+
+        const res = await API.get("/complaints/my", { params });
+        setMyComplaints(res.data.complaints || []);
+        setPagination(res.data.pagination || { page: 1, totalPages: 1, total: 0 });
+      } catch (err) {
+        setPageBanner({
+          type: "error",
+          text: err.response?.data?.message || "Unable to load your complaints.",
+        });
+      } finally {
+        setLoadingList(false);
+      }
+    },
+    [filters]
+  );
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadOverview();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadOverview]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (activePage === "My Complaints") {
+        loadMyComplaints();
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [activePage]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openComplaintDetail = async (id) => {
+    setModalNotice({ type: "", text: "" });
+    setShowReopenForm(false);
+    setReopenReason("");
+    setInfoReply("");
+    setFeedbackComment("");
+    setFeedbackRating(5);
+    setFeedbackSatisfied(true);
+    try {
+      setLoadingDetail(true);
+      const res = await API.get(`/complaints/${id}`);
+      setDetailComplaint(res.data.complaint);
+    } catch (err) {
+      setPageBanner({
+        type: "error",
+        text: err.response?.data?.message || "Unable to load complaint details.",
+      });
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const handleCategoryChange = (value) => {
+    const matched = CATEGORY_OPTIONS.find((item) => item.value === value);
+    setFormState((prev) => ({
+      ...prev,
+      category: value,
+      department: matched ? matched.department : prev.department,
+    }));
+  };
+
+  const handleFilesSelected = (event) => {
+    const incoming = Array.from(event.target.files || []);
+    const allowedTypes = [
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "image/gif",
+      "application/pdf",
+    ];
+    const combined = [...selectedFiles, ...incoming].slice(0, 5);
+    const invalid = combined.find(
+      (f) => !allowedTypes.includes(f.type) || f.size > 5 * 1024 * 1024
+    );
+    if (invalid) {
+      setSubmitMessage({
+        type: "error",
+        text: "Only JPG, PNG, WEBP, GIF images and PDF files up to 5 MB each (max 5 files) are allowed.",
+        complaintId: "",
+      });
+      return;
+    }
+    setSubmitMessage({ type: "", text: "", complaintId: "" });
+    setSelectedFiles(combined);
+    event.target.value = "";
+  };
+
+  const handleSubmitComplaint = async (event) => {
+    event.preventDefault();
+    setSubmitMessage({ type: "", text: "", complaintId: "" });
+
+    if (
+      !formState.title.trim() ||
+      !formState.category ||
+      !formState.location.trim() ||
+      !formState.description.trim()
+    ) {
+      setSubmitMessage({
+        type: "error",
+        text: "Please complete all required complaint fields.",
+        complaintId: "",
+      });
+      return;
+    }
+
+    try {
+      setSubmittingComplaint(true);
+      const payload = new FormData();
+      payload.append("title", formState.title.trim());
+      payload.append("category", formState.category);
+      if (formState.department) payload.append("department", formState.department);
+      payload.append("location", formState.location.trim());
+      if (formState.administrativeArea.trim()) {
+        payload.append("administrativeArea", formState.administrativeArea.trim());
+      }
+      payload.append("description", formState.description.trim());
+      if (typeof formState.latitude === "number" && typeof formState.longitude === "number") {
+        payload.append("latitude", String(formState.latitude));
+        payload.append("longitude", String(formState.longitude));
+      }
+      selectedFiles.forEach((file) => payload.append("evidence", file));
+
+      const res = await API.post("/complaints", payload, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+
+      const created = res.data.complaint;
+      setSubmitMessage({
+        type: "success",
+        text: res.data.message || "Complaint submitted successfully.",
+        complaintId: created?.complaintId || "",
+      });
+
+      setFormState({
+        title: "",
+        category: "",
+        department: "",
+        location: "",
+        administrativeArea: "",
+        description: "",
+        latitude: null,
+        longitude: null,
+      });
+      setSelectedFiles([]);
+      await loadOverview();
+    } catch (err) {
+      setSubmitMessage({
+        type: "error",
+        text: err.response?.data?.message || "Unable to submit complaint right now.",
+        complaintId: "",
+      });
+    } finally {
+      setSubmittingComplaint(false);
+    }
+  };
+
+  const handleRespondInfo = async (e) => {
+    e.preventDefault();
+    if (!detailComplaint) return;
+    setModalNotice({ type: "", text: "" });
+    try {
+      setLifecycleBusy(true);
+      const res = await API.post(`/complaints/${detailComplaint._id}/respond-info`, {
+        response: infoReply,
+      });
+      setDetailComplaint(res.data.complaint);
+      setInfoReply("");
+      setModalNotice({ type: "success", text: res.data.message });
+      await Promise.all([loadOverview(), loadMyComplaints()]);
+    } catch (err) {
+      setModalNotice({
+        type: "error",
+        text: err.response?.data?.message || "Unable to submit response.",
+      });
+    } finally {
+      setLifecycleBusy(false);
+    }
+  };
+
+  const handleSubmitFeedback = async (e) => {
+    e.preventDefault();
+    if (!detailComplaint) return;
+    setModalNotice({ type: "", text: "" });
+    try {
+      setLifecycleBusy(true);
+      const res = await API.post(`/complaints/${detailComplaint._id}/feedback`, {
+        rating: feedbackRating,
+        comment: feedbackComment,
+        satisfied: feedbackSatisfied,
+      });
+      setDetailComplaint(res.data.complaint);
+      setModalNotice({ type: "success", text: res.data.message });
+      await Promise.all([loadOverview(), loadMyComplaints()]);
+    } catch (err) {
+      setModalNotice({
+        type: "error",
+        text: err.response?.data?.message || "Unable to submit feedback.",
+      });
+    } finally {
+      setLifecycleBusy(false);
+    }
+  };
+
+  const handleReopenSubmit = async (e) => {
+    e.preventDefault();
+    if (!detailComplaint) return;
+    setModalNotice({ type: "", text: "" });
+    try {
+      setLifecycleBusy(true);
+      const res = await API.post(`/complaints/${detailComplaint._id}/reopen`, {
+        reason: reopenReason,
+      });
+      setDetailComplaint(res.data.complaint);
+      setShowReopenForm(false);
+      setReopenReason("");
+      setModalNotice({ type: "success", text: res.data.message });
+      await Promise.all([loadOverview(), loadMyComplaints()]);
+    } catch (err) {
+      setModalNotice({
+        type: "error",
+        text: err.response?.data?.message || "Unable to reopen complaint.",
+      });
+    } finally {
+      setLifecycleBusy(false);
+    }
+  };
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    setProfileNotice({ type: "", text: "" });
+    try {
+      setSavingProfile(true);
+      const res = await API.put("/auth/profile", profileForm);
+      setProfileNotice({ type: "success", text: res.data.message });
+      if (onUserUpdate && res.data.user) {
+        onUserUpdate(res.data.user);
+      }
+    } catch (err) {
+      setProfileNotice({
+        type: "error",
+        text: err.response?.data?.message || "Unable to update profile.",
+      });
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    setPasswordNotice({ type: "", text: "" });
+    if (passwordForm.newPassword.length < 8) {
+      setPasswordNotice({ type: "error", text: "New password must be at least 8 characters." });
+      return;
+    }
+    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
+      setPasswordNotice({ type: "error", text: "New passwords do not match." });
+      return;
+    }
+    try {
+      setSavingPassword(true);
+      const res = await API.put("/auth/change-password", {
+        currentPassword: passwordForm.currentPassword,
+        newPassword: passwordForm.newPassword,
+      });
+      setPasswordNotice({ type: "success", text: res.data.message });
+      setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+    } catch (err) {
+      setPasswordNotice({
+        type: "error",
+        text: err.response?.data?.message || "Unable to change password.",
+      });
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const handleTopbarSearch = (e) => {
+    if (e.key === "Enter") {
+      const next = { ...filters, search: searchQuery, page: 1 };
+      setFilters(next);
+      setActivePage("My Complaints");
+      loadMyComplaints(next);
+    }
+  };
+
+  const statsCards = [
+    {
+      label: "Total Complaints",
+      value: overviewStats.total ?? 0,
+      description: "All your submissions",
+      icon: FileText,
+      color: "stat-purple",
+    },
+    {
+      label: "Pending",
+      value: overviewStats.pending ?? 0,
+      description: "Awaiting verification",
+      icon: Clock3,
+      color: "stat-orange",
+    },
+    {
+      label: "In Progress",
+      value: overviewStats.inProgress ?? 0,
+      description: "Being addressed",
+      icon: AlertCircle,
+      color: "stat-blue",
+    },
+    {
+      label: "Resolved",
+      value: overviewStats.resolved ?? 0,
+      description: "Successfully closed",
+      icon: CheckCircle2,
+      color: "stat-green",
+    },
+    {
+      label: "Rejected",
+      value: overviewStats.rejected ?? 0,
+      description: "Invalid or duplicate",
+      icon: XCircle,
+      color: "stat-red",
+    },
+  ];
 
   const renderContent = () => {
     if (activePage === "Overview") {
@@ -83,10 +557,10 @@ function Dashboard({ user, onBack }) {
               <span className="welcome-label">
                 <Sparkles size={14} /> YOUR CITIZEN SPACE
               </span>
-              <h2>Welcome to NagrikX!</h2>
+              <h2>Welcome, {user?.name || "Citizen"}!</h2>
               <p>
-                Your voice matters. Stay informed and take action for a
-                better community.
+                Your voice matters. Raise civic grievances with map pinpointing,
+                attach supporting evidence, and track every stage of resolution.
               </p>
               <button
                 className="dash-primary-btn"
@@ -107,15 +581,15 @@ function Dashboard({ user, onBack }) {
           <div className="dash-section-heading">
             <div>
               <h3>Complaint Overview</h3>
-              <p>A summary of your grievance activity.</p>
+              <p>Live summary of your grievance activity.</p>
             </div>
             <span className="dash-period">
               <CalendarDays size={14} /> All time
             </span>
           </div>
 
-          <section className="stats-grid">
-            {stats.map((stat) => {
+          <section className="stats-grid stats-grid-five">
+            {statsCards.map((stat) => {
               const Icon = stat.icon;
               return (
                 <article className="stat-card" key={stat.label}>
@@ -135,8 +609,8 @@ function Dashboard({ user, onBack }) {
 
           <div className="dash-section-heading recent-heading">
             <div>
-              <h3>Recent Complaints</h3>
-              <p>Keep track of your submitted grievances.</p>
+              <h3>Recent Complaint Activity</h3>
+              <p>Keep track of your latest submitted grievances.</p>
             </div>
             <button
               className="dash-text-btn"
@@ -150,31 +624,71 @@ function Dashboard({ user, onBack }) {
             <div className="table-toolbar">
               <div className="table-title">
                 <FileText size={18} />
-                <strong>Your complaints</strong>
+                <strong>Your recent complaints</strong>
               </div>
               <button
                 className="dash-filter-btn"
                 onClick={() => selectPage("My Complaints")}
               >
-                View complaints
+                Manage complaints
               </button>
             </div>
-            <div className="empty-state">
-              <div className="empty-icon">
-                <FileText size={29} />
+
+            {recentComplaints.length === 0 ? (
+              <div className="empty-state">
+                <div className="empty-icon">
+                  <FileText size={29} />
+                </div>
+                <h3>No complaints yet</h3>
+                <p>
+                  When you submit a grievance, its details and status will
+                  appear here.
+                </p>
+                <button
+                  className="dash-primary-btn"
+                  onClick={() => selectPage("Submit Complaint")}
+                >
+                  <PlusCircle size={16} /> Raise your first complaint
+                </button>
               </div>
-              <h3>No complaints yet</h3>
-              <p>
-                When you submit a grievance, its details and status will
-                appear here.
-              </p>
-              <button
-                className="dash-primary-btn"
-                onClick={() => selectPage("Submit Complaint")}
-              >
-                <PlusCircle size={16} /> Raise your first complaint
-              </button>
-            </div>
+            ) : (
+              <div className="citizen-table-wrap" style={{ marginTop: 12 }}>
+                <table className="citizen-table">
+                  <thead>
+                    <tr>
+                      <th>Tracking ID</th>
+                      <th>Issue</th>
+                      <th>Department</th>
+                      <th>Status</th>
+                      <th>Updated</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentComplaints.map((c) => (
+                      <tr key={c._id}>
+                        <td><strong>{c.complaintId}</strong></td>
+                        <td>
+                          <div style={{ fontWeight: 700 }}>{c.title}</div>
+                          <small style={{ color: "#9190A9" }}>{c.category}</small>
+                        </td>
+                        <td>{c.assignedDepartment}</td>
+                        <td><CitizenStatusBadge status={c.status} /></td>
+                        <td>{formatDate(c.updatedAt)}</td>
+                        <td>
+                          <button
+                            className="dash-filter-btn"
+                            onClick={() => openComplaintDetail(c._id)}
+                          >
+                            Track Details
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </section>
         </>
       );
@@ -186,7 +700,7 @@ function Dashboard({ user, onBack }) {
           <div className="dash-section-heading">
             <div>
               <h3>My Complaints</h3>
-              <p>View and track all your submitted grievances.</p>
+              <p>Search, filter, inspect timelines, and provide resolution feedback.</p>
             </div>
             <button
               className="dash-primary-btn"
@@ -195,11 +709,170 @@ function Dashboard({ user, onBack }) {
               <PlusCircle size={16} /> New Complaint
             </button>
           </div>
-          <div className="empty-state">
-            <div className="empty-icon"><FileText size={29} /></div>
-            <h3>No complaints found</h3>
-            <p>Your complaint history will appear here after submission.</p>
+
+          <div className="c-filters-bar">
+            <div className="c-search-grow">
+              <Search size={15} />
+              <input
+                placeholder="Search by complaint ID or title..."
+                aria-label="Search by complaint ID or title"
+                value={filters.search}
+                onChange={(e) =>
+                  setFilters((prev) => ({ ...prev, search: e.target.value, page: 1 }))
+                }
+              />
+            </div>
+
+            <select
+              className="c-filter-select"
+              aria-label="Filter by status"
+              value={filters.status}
+              onChange={(e) =>
+                setFilters((prev) => ({ ...prev, status: e.target.value, page: 1 }))
+              }
+            >
+              <option value="All">All Statuses</option>
+              <option value="Submitted">Submitted</option>
+              <option value="Under Verification">Under Verification</option>
+              <option value="Under Review">Under Review</option>
+              <option value="Verified">Verified</option>
+              <option value="Assigned">Assigned</option>
+              <option value="In Progress">In Progress</option>
+              <option value="Resolution Submitted">Resolution Submitted</option>
+              <option value="Reopened">Reopened</option>
+              <option value="Escalated">Escalated</option>
+              <option value="Resolved">Resolved</option>
+              <option value="Rejected">Rejected</option>
+            </select>
+
+            <select
+              className="c-filter-select"
+              aria-label="Filter by category"
+              value={filters.category}
+              onChange={(e) =>
+                setFilters((prev) => ({ ...prev, category: e.target.value, page: 1 }))
+              }
+            >
+              <option value="All">All Categories</option>
+              {CATEGORY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="date"
+              className="c-filter-input"
+              aria-label="From date"
+              value={filters.dateFrom}
+              onChange={(e) =>
+                setFilters((prev) => ({ ...prev, dateFrom: e.target.value, page: 1 }))
+              }
+            />
+            <input
+              type="date"
+              className="c-filter-input"
+              aria-label="To date"
+              value={filters.dateTo}
+              onChange={(e) =>
+                setFilters((prev) => ({ ...prev, dateTo: e.target.value, page: 1 }))
+              }
+            />
+
+            <button
+              className="dash-primary-btn"
+              onClick={() => loadMyComplaints({ ...filters, page: 1 })}
+            >
+              Filter
+            </button>
           </div>
+
+          {loadingList ? (
+            <div className="empty-state"><p>Loading your complaints...</p></div>
+          ) : myComplaints.length === 0 ? (
+            <div className="empty-state">
+              <div className="empty-icon"><FileText size={29} /></div>
+              <h3>No complaints found</h3>
+              <p>Try adjusting your filters or submit a new grievance.</p>
+            </div>
+          ) : (
+            <>
+              <div className="citizen-table-wrap">
+                <table className="citizen-table">
+                  <thead>
+                    <tr>
+                      <th>Tracking ID</th>
+                      <th>Title & Category</th>
+                      <th>Department & Officer</th>
+                      <th>Priority</th>
+                      <th>Status</th>
+                      <th>Submitted</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {myComplaints.map((c) => (
+                      <tr key={c._id}>
+                        <td><strong>{c.complaintId}</strong></td>
+                        <td>
+                          <div style={{ fontWeight: 700 }}>{c.title}</div>
+                          <small style={{ color: "#9190A9" }}>{c.category} · {c.location?.address}</small>
+                        </td>
+                        <td>
+                          <div>{c.assignedDepartment}</div>
+                          <small style={{ color: "#686783" }}>
+                            {c.assignedOfficer?.name || "Awaiting officer"}
+                          </small>
+                        </td>
+                        <td>{c.priority || "Medium"}</td>
+                        <td><CitizenStatusBadge status={c.status} /></td>
+                        <td>{formatDate(c.createdAt)}</td>
+                        <td>
+                          <button
+                            className="dash-filter-btn"
+                            onClick={() => openComplaintDetail(c._id)}
+                          >
+                            View & Track
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="c-pagination">
+                <span>
+                  Page {pagination.page} of {pagination.totalPages} ({pagination.total} total)
+                </span>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    className="dash-secondary-btn"
+                    disabled={pagination.page <= 1}
+                    onClick={() => {
+                      const next = { ...filters, page: pagination.page - 1 };
+                      setFilters(next);
+                      loadMyComplaints(next);
+                    }}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    className="dash-secondary-btn"
+                    disabled={pagination.page >= pagination.totalPages}
+                    onClick={() => {
+                      const next = { ...filters, page: pagination.page + 1 };
+                      setFilters(next);
+                      loadMyComplaints(next);
+                    }}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
         </section>
       );
     }
@@ -210,7 +883,7 @@ function Dashboard({ user, onBack }) {
           <div className="dash-section-heading">
             <div>
               <h3>Submit a Complaint</h3>
-              <p>Tell us about the issue affecting your community.</p>
+              <p>Provide accurate issue details, location, and optional supporting evidence.</p>
             </div>
             <span className="form-step-label">NEW SUBMISSION</span>
           </div>
@@ -218,20 +891,55 @@ function Dashboard({ user, onBack }) {
           <div className="form-notice">
             <Sparkles size={18} />
             <div>
-              <strong>AI-assisted grievance management</strong>
+              <strong>Guided Civic Routing</strong>
               <p>
-                Your complaint will be analysed and routed to the relevant
-                department once the AI service is connected.
+                Selecting a category automatically maps the relevant civic department, and
+                your complaint receives a unique tracking ID upon submission.
               </p>
             </div>
           </div>
 
-          <form className="complaint-form" onSubmit={(event) => event.preventDefault()}>
+          {submitMessage.text && (
+            <div className={`citizen-alert ${submitMessage.type}`}>
+              {submitMessage.type === "success" ? (
+                <CheckCircle2 size={17} />
+              ) : (
+                <AlertCircle size={17} />
+              )}
+              <div style={{ flex: 1 }}>
+                {submitMessage.text}
+                {submitMessage.complaintId && (
+                  <span style={{ marginLeft: 8, fontWeight: 800 }}>
+                    Tracking ID: {submitMessage.complaintId}
+                  </span>
+                )}
+              </div>
+              {submitMessage.complaintId && (
+                <button
+                  type="button"
+                  className="dash-filter-btn"
+                  onClick={() => {
+                    const next = { ...filters, search: submitMessage.complaintId, page: 1 };
+                    setFilters(next);
+                    selectPage("My Complaints");
+                    loadMyComplaints(next);
+                  }}
+                >
+                  Track Now
+                </button>
+              )}
+            </div>
+          )}
+
+          <form className="complaint-form" onSubmit={handleSubmitComplaint}>
             <div className="form-field">
               <label htmlFor="complaint-title">Complaint title</label>
               <input
                 id="complaint-title"
-                placeholder="Briefly describe your issue"
+                value={formState.title}
+                onChange={(e) => setFormState({ ...formState, title: e.target.value })}
+                placeholder="Briefly describe your issue (e.g. Severe pothole near bus stop)"
+                maxLength={120}
                 required
               />
             </div>
@@ -239,40 +947,126 @@ function Dashboard({ user, onBack }) {
             <div className="form-row">
               <div className="form-field">
                 <label htmlFor="category">Complaint category</label>
-                <select id="category" defaultValue="" required>
-                  <option value="" disabled>Select a category</option>
-                  <option>Roads and Infrastructure</option>
-                  <option>Water Supply</option>
-                  <option>Electricity</option>
-                  <option>Sanitation and Waste</option>
-                  <option>Public Safety</option>
-                  <option>Other</option>
+                <select
+                  id="category"
+                  value={formState.category}
+                  onChange={(e) => handleCategoryChange(e.target.value)}
+                  required
+                >
+                  <option value="" disabled>
+                    Select a category
+                  </option>
+                  {CATEGORY_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
+
               <div className="form-field">
-                <label htmlFor="location">Location</label>
+                <label htmlFor="department">Relevant department</label>
+                <select
+                  id="department"
+                  value={formState.department}
+                  onChange={(e) => setFormState({ ...formState, department: e.target.value })}
+                  required
+                >
+                  <option value="" disabled>
+                    Select a department
+                  </option>
+                  {DEPARTMENT_OPTIONS.map((dept) => (
+                    <option key={dept} value={dept}>
+                      {dept}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="form-row">
+              <div className="form-field">
+                <label htmlFor="location">Address / exact location</label>
                 <input
                   id="location"
-                  placeholder="Enter area or locality"
+                  value={formState.location}
+                  onChange={(e) => setFormState({ ...formState, location: e.target.value })}
+                  placeholder="Enter street, landmark, or locality"
+                  maxLength={300}
                   required
+                />
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="admin-area">City / District / Ward (optional)</label>
+                <input
+                  id="admin-area"
+                  value={formState.administrativeArea}
+                  onChange={(e) =>
+                    setFormState({ ...formState, administrativeArea: e.target.value })
+                  }
+                  placeholder="e.g. Mangalore"
+                  maxLength={150}
                 />
               </div>
             </div>
 
+            <LocationMapPicker
+              latitude={formState.latitude}
+              longitude={formState.longitude}
+              onChange={({ latitude, longitude }) =>
+                setFormState((prev) => ({ ...prev, latitude, longitude }))
+              }
+            />
+
             <div className="form-field">
-              <label htmlFor="description">Complaint description</label>
+              <label htmlFor="description">Detailed description</label>
               <textarea
                 id="description"
                 rows="5"
-                placeholder="Explain the issue in detail..."
+                value={formState.description}
+                onChange={(e) => setFormState({ ...formState, description: e.target.value })}
+                placeholder="Explain the issue, duration, and impact in detail..."
+                maxLength={3000}
                 required
               />
             </div>
 
             <div className="form-field">
-              <label htmlFor="attachment">Supporting attachment (optional)</label>
-              <input id="attachment" type="file" accept="image/*,.pdf" />
-              <small>Attach a relevant image or document if available.</small>
+              <label htmlFor="attachment">
+                Supporting photographs or PDF documents (optional, up to 5 files, max 5 MB each)
+              </label>
+              <input
+                id="attachment"
+                type="file"
+                multiple
+                accept="image/jpeg,image/png,image/webp,image/gif,.pdf"
+                onChange={handleFilesSelected}
+              />
+              <small>
+                Permitted formats: JPG, PNG, WEBP, GIF, and PDF. Files are validated securely.
+              </small>
+
+              {selectedFiles.length > 0 && (
+                <div className="file-chip-list">
+                  {selectedFiles.map((file, idx) => (
+                    <div className="file-chip-row" key={`${file.name}-${idx}`}>
+                      <span>
+                        <Upload size={12} style={{ marginRight: 6 }} />
+                        {file.name} ({Math.max(1, Math.round(file.size / 1024))} KB)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="form-actions">
@@ -283,14 +1077,15 @@ function Dashboard({ user, onBack }) {
               >
                 Cancel
               </button>
-              <button type="submit" className="dash-primary-btn" disabled>
-                Submit Complaint <ArrowRight size={16} />
+              <button
+                type="submit"
+                className="dash-primary-btn"
+                disabled={submittingComplaint}
+              >
+                {submittingComplaint ? "Submitting Complaint..." : "Submit Complaint"}
+                <ArrowRight size={16} />
               </button>
             </div>
-            <p className="form-helper">
-              <ShieldCheck size={14} /> Submission will be enabled after
-              backend integration.
-            </p>
           </form>
         </section>
       );
@@ -298,53 +1093,197 @@ function Dashboard({ user, onBack }) {
 
     if (activePage === "Notifications") {
       return (
-        <section className="page-card">
-          <div className="dash-section-heading">
-            <div>
-              <h3>Notifications</h3>
-              <p>Updates about your complaints and account.</p>
-            </div>
-          </div>
-          <div className="empty-state">
-            <div className="empty-icon"><Bell size={29} /></div>
-            <h3>You're all caught up</h3>
-            <p>Notifications will appear here when there are updates.</p>
-          </div>
-        </section>
+        <NotificationCenterPanel
+          onCountChange={setUnreadCount}
+          onNavigateRoute={(route, notif) => {
+            if (notif?.complaint) {
+              openComplaintDetail(notif.complaint);
+            } else {
+              selectPage(route || "My Complaints");
+            }
+          }}
+        />
       );
     }
 
     if (activePage === "My Profile") {
-  return (
-    <section className="page-card">
-      <div className="dash-section-heading">
-        <div>
-          <h3>My Profile</h3>
-          <p>Manage your citizen account information.</p>
-        </div>
-      </div>
+      return (
+        <div className="profile-grid-two">
+          <section className="page-card" style={{ marginTop: 0 }}>
+            <div className="dash-section-heading">
+              <div>
+                <h3>Citizen Profile</h3>
+                <p>View and update your account details.</p>
+              </div>
+            </div>
 
-      <div className="profile-placeholder">
-        <div className="profile-avatar-large">
-          {user?.name?.charAt(0)?.toUpperCase() || "C"}
-        </div>
+            <div className="c-detail-grid" style={{ marginBottom: 18 }}>
+              <div>
+                <small>Registered Email</small>
+                <strong>{user?.email || "Not available"}</strong>
+              </div>
+              <div>
+                <small>Account Role</small>
+                <strong>Citizen</strong>
+              </div>
+              <div>
+                <small>Account Status</small>
+                <strong style={{ textTransform: "capitalize" }}>
+                  {user?.accountStatus || "Active"}
+                </strong>
+              </div>
+              <div>
+                <small>Member Since</small>
+                <strong>{formatDate(user?.createdAt)}</strong>
+              </div>
+            </div>
 
-        <h3>{user?.name || "Citizen"}</h3>
-        <p>{user?.email || "Email not available"}</p>
+            {profileNotice.text && (
+              <div className={`citizen-alert ${profileNotice.type}`}>
+                {profileNotice.text}
+              </div>
+            )}
 
-        <div className="profile-details">
-          <p><strong>Full Name:</strong> {user?.name || "Not available"}</p>
-          <p><strong>Email:</strong> {user?.email || "Not available"}</p>
-          <p><strong>Phone:</strong> {user?.phone || "Not available"}</p>
-          <p><strong>Account Type:</strong> Citizen</p>
+            <form className="complaint-form" onSubmit={handleSaveProfile}>
+              <div className="form-field">
+                <label htmlFor="cit-name">Full Name</label>
+                <input
+                  id="cit-name"
+                  value={profileForm.name}
+                  onChange={(e) => setProfileForm({ ...profileForm, name: e.target.value })}
+                  maxLength={100}
+                  required
+                />
+              </div>
+              <div className="form-field">
+                <label htmlFor="cit-phone">Phone Number</label>
+                <input
+                  id="cit-phone"
+                  value={profileForm.phone}
+                  onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
+                  maxLength={20}
+                  required
+                />
+              </div>
+              <div className="form-actions">
+                <button
+                  type="submit"
+                  className="dash-primary-btn"
+                  disabled={savingProfile}
+                >
+                  {savingProfile ? "Saving..." : "Save Profile"}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section className="page-card" style={{ marginTop: 0 }}>
+            <div className="dash-section-heading">
+              <div>
+                <h3>Security & Password</h3>
+                <p>Update your password regularly to keep your account safe.</p>
+              </div>
+            </div>
+
+            {passwordNotice.text && (
+              <div className={`citizen-alert ${passwordNotice.type}`}>
+                {passwordNotice.text}
+              </div>
+            )}
+
+            <form className="complaint-form" onSubmit={handleChangePassword}>
+              <div className="form-field">
+                <label htmlFor="cit-curr-pw">Current Password</label>
+                <input
+                  id="cit-curr-pw"
+                  type="password"
+                  autoComplete="current-password"
+                  value={passwordForm.currentPassword}
+                  onChange={(e) =>
+                    setPasswordForm({ ...passwordForm, currentPassword: e.target.value })
+                  }
+                  required
+                />
+              </div>
+              <div className="form-field">
+                <label htmlFor="cit-new-pw">New Password</label>
+                <input
+                  id="cit-new-pw"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={8}
+                  maxLength={128}
+                  value={passwordForm.newPassword}
+                  onChange={(e) =>
+                    setPasswordForm({ ...passwordForm, newPassword: e.target.value })
+                  }
+                  required
+                />
+              </div>
+              <div className="form-field">
+                <label htmlFor="cit-conf-pw">Confirm New Password</label>
+                <input
+                  id="cit-conf-pw"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={8}
+                  maxLength={128}
+                  value={passwordForm.confirmPassword}
+                  onChange={(e) =>
+                    setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })
+                  }
+                  required
+                />
+              </div>
+              <div className="form-actions" style={{ justifyContent: "space-between" }}>
+                {onLogout && (
+                  <button
+                    type="button"
+                    className="dash-secondary-btn"
+                    onClick={onLogout}
+                  >
+                    <LogOut size={14} style={{ marginRight: 5 }} /> Sign Out
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="dash-primary-btn"
+                  disabled={savingPassword}
+                >
+                  <KeyRound size={14} />
+                  {savingPassword ? "Updating..." : "Update Password"}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <div style={{ gridColumn: "1 / -1" }}>
+            <NotificationPreferencesCard user={user} onUserUpdate={onUserUpdate} />
+          </div>
         </div>
-      </div>
-    </section>
-  );
-}
+      );
+    }
 
     return null;
   };
+
+  const canProvideFeedback =
+    detailComplaint &&
+    ["Verified Resolved", "Resolved"].includes(detailComplaint.status) &&
+    !detailComplaint.citizenReviewedAt &&
+    detailComplaint.citizenRating === null;
+
+  const canReopen =
+    detailComplaint &&
+    ["Verified Resolved", "Resolved", "Resolution Submitted"].includes(
+      detailComplaint.status
+    );
+
+  const openInfoRequest = detailComplaint
+    ? [...(detailComplaint.infoRequests || [])]
+        .reverse()
+        .find((item) => !item.response)
+    : null;
 
   return (
     <div className="citizen-dashboard">
@@ -379,6 +1318,7 @@ function Dashboard({ user, onBack }) {
               <button
                 key={item.label}
                 className={`sidebar-link ${activePage === item.label ? "active" : ""}`}
+                aria-current={activePage === item.label ? "page" : undefined}
                 onClick={() => selectPage(item.label)}
               >
                 <Icon size={19} />
@@ -392,16 +1332,22 @@ function Dashboard({ user, onBack }) {
         <div className="sidebar-bottom">
           <div className="sidebar-help">
             <div className="help-icon"><MessageSquare size={19} /></div>
-            <strong>Need assistance?</strong>
-            <p>We're here to help you navigate NagrikX.</p>
-            <button onClick={() => alert("Citizen support will be added in a later stage.")}>
-              Get help <ArrowRight size={14} />
+            <strong>Need to raise an issue?</strong>
+            <p>Submit a grievance with map pinpointing and photo evidence.</p>
+            <button onClick={() => selectPage("Submit Complaint")}>
+              File complaint <ArrowRight size={14} />
             </button>
           </div>
           <button className="sidebar-link" onClick={onBack}>
             <LogOut size={18} />
             <span>Back to Home</span>
           </button>
+          {onLogout && (
+            <button className="sidebar-link" onClick={onLogout}>
+              <LogOut size={18} />
+              <span>Sign Out</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -425,19 +1371,16 @@ function Dashboard({ user, onBack }) {
             <label className="dash-search">
               <Search size={17} />
               <input
-                placeholder="Search..."
+                placeholder="Search ID & press Enter..."
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
+                onKeyDown={handleTopbarSearch}
               />
             </label>
-            <button
-              className="topbar-icon-btn"
-              aria-label="Notifications"
+            <NotificationBellButton
+              unreadCount={unreadCount}
               onClick={() => selectPage("Notifications")}
-            >
-              <Bell size={19} />
-              <span />
-            </button>
+            />
             <button
               className="topbar-profile"
               onClick={() => selectPage("My Profile")}
@@ -459,15 +1402,354 @@ function Dashboard({ user, onBack }) {
         <main className="dash-content">
           <div className="dash-date-line">
             <span>Citizen workspace</span>
-            <span><ShieldCheck size={14} /> Secure portal preview</span>
+            <span><ShieldCheck size={14} /> Verified Citizen Session</span>
           </div>
+
+          {pageBanner.text && (
+            <div className={`citizen-alert ${pageBanner.type}`} role="alert">
+              {pageBanner.text}
+            </div>
+          )}
+
           {renderContent()}
+
           <footer className="dash-footer">
             <span>© 2026 NagrikX</span>
             <span>Your Voice. Our Action.</span>
           </footer>
         </main>
       </div>
+
+      {(detailComplaint || loadingDetail) && (
+        <div className="c-modal-backdrop" role="dialog" aria-modal="true">
+          <div className="c-modal">
+            <div className="c-modal-head">
+              <div>
+                <small style={{ color: "#9190A9", fontWeight: 700 }}>
+                  {detailComplaint?.complaintId || "Loading..."} · {detailComplaint?.category}
+                </small>
+                <h3>{detailComplaint?.title || "Loading complaint details..."}</h3>
+              </div>
+              <button
+                className="dash-secondary-btn"
+                onClick={() => setDetailComplaint(null)}
+                aria-label="Close complaint modal"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {loadingDetail ? (
+              <div className="c-modal-body"><p>Loading details...</p></div>
+            ) : (
+              <div className="c-modal-body">
+                {modalNotice.text && (
+                  <div className={`citizen-alert ${modalNotice.type}`}>
+                    {modalNotice.text}
+                  </div>
+                )}
+
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                  <CitizenStatusBadge status={detailComplaint.status} />
+                  <span className="c-badge c-badge-submitted">
+                    Priority: {detailComplaint.priority || "Medium"}
+                  </span>
+                </div>
+
+                <div className="c-detail-grid">
+                  <div>
+                    <small>Assigned Department</small>
+                    <strong>{detailComplaint.assignedDepartment}</strong>
+                  </div>
+                  <div>
+                    <small>Assigned Authority</small>
+                    <strong>
+                      {detailComplaint.assignedOfficer
+                        ? `${detailComplaint.assignedOfficer.name} (${detailComplaint.assignedOfficer.role?.replace(/_/g, " ")})`
+                        : "Pending assignment"}
+                    </strong>
+                  </div>
+                  <div>
+                    <small>Location</small>
+                    <strong>{detailComplaint.location?.address}</strong>
+                    {typeof detailComplaint.location?.coordinates?.latitude === "number" &&
+                      typeof detailComplaint.location?.coordinates?.longitude === "number" && (
+                        <div style={{ marginTop: 4 }}>
+                          <a
+                            href={`https://www.openstreetmap.org/?mlat=${detailComplaint.location.coordinates.latitude}&mlon=${detailComplaint.location.coordinates.longitude}#map=16/${detailComplaint.location.coordinates.latitude}/${detailComplaint.location.coordinates.longitude}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ color: "#5C49E6", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}
+                          >
+                            <MapPin size={12} /> View Pin on Map <ExternalLink size={11} />
+                          </a>
+                        </div>
+                      )}
+                  </div>
+                  <div>
+                    <small>Submitted On</small>
+                    <strong>{formatDateTime(detailComplaint.createdAt)}</strong>
+                  </div>
+                </div>
+
+                <div>
+                  <strong style={{ display: "block", fontSize: 12, marginBottom: 5 }}>
+                    Description
+                  </strong>
+                  <p style={{ fontSize: 12, lineHeight: 1.7, color: "#4D4B68" }}>
+                    {detailComplaint.description}
+                  </p>
+                </div>
+
+                {detailComplaint.evidence?.length > 0 && (
+                  <div>
+                    <strong style={{ display: "block", fontSize: 12, marginBottom: 8 }}>
+                      Submitted Evidence
+                    </strong>
+                    <EvidenceGallery items={detailComplaint.evidence} label="Evidence" />
+                  </div>
+                )}
+
+                {detailComplaint.authorityResolution?.message && (
+                  <div
+                    style={{
+                      padding: 14,
+                      borderRadius: 12,
+                      background: "#EBF8F0",
+                      border: "1px solid #CCEBD8",
+                    }}
+                  >
+                    <strong style={{ display: "block", fontSize: 12, color: "#1B7F52", marginBottom: 4 }}>
+                      Resolution Details ({formatDateTime(detailComplaint.authorityResolution.submittedAt)})
+                    </strong>
+                    <p style={{ fontSize: 12, color: "#285540" }}>
+                      {detailComplaint.authorityResolution.message}
+                    </p>
+                    {detailComplaint.authorityResolution.evidence?.length > 0 && (
+                      <div style={{ marginTop: 8 }}>
+                        <EvidenceGallery
+                          items={detailComplaint.authorityResolution.evidence}
+                          label="Resolution Proof"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {openInfoRequest && (
+                  <form
+                    onSubmit={handleRespondInfo}
+                    style={{
+                      padding: 14,
+                      borderRadius: 12,
+                      background: "#FFF7E6",
+                      border: "1px solid #F5DFB0",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                    }}
+                  >
+                    <strong style={{ fontSize: 12, color: "#9C5B00" }}>
+                      Authority Requested Additional Information
+                    </strong>
+                    <p style={{ fontSize: 12, color: "#5C451A" }}>{openInfoRequest.message}</p>
+                    <textarea
+                      rows="3"
+                      className="c-filter-input"
+                      placeholder="Provide the requested details..."
+                      value={infoReply}
+                      onChange={(e) => setInfoReply(e.target.value)}
+                      required
+                    />
+                    <div>
+                      <button
+                        type="submit"
+                        className="dash-primary-btn"
+                        disabled={lifecycleBusy}
+                      >
+                        {lifecycleBusy ? "Sending..." : "Send Response"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {detailComplaint.citizenReviewedAt && (
+                  <div
+                    style={{
+                      padding: 14,
+                      borderRadius: 12,
+                      background: "#F8F7FE",
+                      border: "1px solid #E3E1F5",
+                    }}
+                  >
+                    <strong style={{ fontSize: 12 }}>
+                      Your Submitted Feedback · {detailComplaint.citizenRating}/5 Stars
+                    </strong>
+                    {detailComplaint.citizenReview && (
+                      <p style={{ fontSize: 12, color: "#4D4B68", marginTop: 4 }}>
+                        {detailComplaint.citizenReview}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {canProvideFeedback && (
+                  <form
+                    onSubmit={handleSubmitFeedback}
+                    style={{
+                      padding: 15,
+                      borderRadius: 12,
+                      background: "#FAF9FE",
+                      border: "1px solid #E3E1F5",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 12,
+                    }}
+                  >
+                    <strong style={{ fontSize: 13 }}>Rate Resolution & Submit Feedback</strong>
+                    <div className="star-row">
+                      {[1, 2, 3, 4, 5].map((num) => (
+                        <button
+                          key={num}
+                          type="button"
+                          className={`star-btn ${feedbackRating >= num ? "active" : ""}`}
+                          onClick={() => setFeedbackRating(num)}
+                          aria-label={`Rate ${num} stars`}
+                        >
+                          <Star size={16} fill={feedbackRating >= num ? "#D99B00" : "none"} />
+                        </button>
+                      ))}
+                      <span style={{ fontSize: 11, fontWeight: 700, marginLeft: 6 }}>
+                        {feedbackRating} / 5
+                      </span>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 14, fontSize: 12 }}>
+                      <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <input
+                          type="radio"
+                          checked={feedbackSatisfied}
+                          onChange={() => setFeedbackSatisfied(true)}
+                        />
+                        Satisfied with resolution
+                      </label>
+                      <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <input
+                          type="radio"
+                          checked={!feedbackSatisfied}
+                          onChange={() => setFeedbackSatisfied(false)}
+                        />
+                        Unsatisfactory resolution
+                      </label>
+                    </div>
+
+                    <textarea
+                      rows="3"
+                      className="c-filter-input"
+                      placeholder="Share your comments on the resolution..."
+                      value={feedbackComment}
+                      onChange={(e) => setFeedbackComment(e.target.value)}
+                      maxLength={1500}
+                    />
+
+                    <div>
+                      <button
+                        type="submit"
+                        className="dash-primary-btn"
+                        disabled={lifecycleBusy}
+                      >
+                        {lifecycleBusy ? "Submitting..." : "Submit Feedback"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {canReopen && (
+                  <div>
+                    {!showReopenForm ? (
+                      <button
+                        type="button"
+                        className="dash-secondary-btn"
+                        onClick={() => setShowReopenForm(true)}
+                      >
+                        <RotateCcw size={14} style={{ marginRight: 5 }} />
+                        Report Unsatisfactory Resolution & Request Reopening
+                      </button>
+                    ) : (
+                      <form
+                        onSubmit={handleReopenSubmit}
+                        style={{
+                          padding: 14,
+                          borderRadius: 12,
+                          background: "#FFF5F5",
+                          border: "1px solid #F5D5D5",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 10,
+                        }}
+                      >
+                        <strong style={{ fontSize: 12, color: "#B73535" }}>
+                          Request Complaint Reopening
+                        </strong>
+                        <textarea
+                          rows="3"
+                          className="c-filter-input"
+                          placeholder="Explain why the issue requires further action (minimum 5 characters)..."
+                          value={reopenReason}
+                          onChange={(e) => setReopenReason(e.target.value)}
+                          minLength={5}
+                          maxLength={1000}
+                          required
+                        />
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <button
+                            type="submit"
+                            className="dash-primary-btn"
+                            disabled={lifecycleBusy}
+                          >
+                            {lifecycleBusy ? "Reopening..." : "Confirm Reopen Request"}
+                          </button>
+                          <button
+                            type="button"
+                            className="dash-secondary-btn"
+                            onClick={() => setShowReopenForm(false)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <strong style={{ display: "block", fontSize: 12, marginBottom: 8 }}>
+                    Complaint Progress Timeline
+                  </strong>
+                  <div className="c-timeline-list">
+                    {[...(detailComplaint.timeline || [])].reverse().map((ev, idx) => (
+                      <div className="c-timeline-item" key={ev._id || idx}>
+                        <div className="c-timeline-top">
+                          <strong>
+                            {ev.action} ·{" "}
+                            <span style={{ textTransform: "capitalize", color: "#5C49E6" }}>
+                              {ev.performedByRole?.replace(/_/g, " ")}
+                            </span>
+                          </strong>
+                          <span style={{ color: "#9190A9" }}>
+                            {formatDateTime(ev.createdAt)}
+                          </span>
+                        </div>
+                        <p>{ev.description}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -34,6 +34,13 @@ const protect = async (req, res, next) => {
       });
     }
 
+    if (user.accountStatus === "inactive") {
+      return res.status(403).json({
+        success: false,
+        message: "Your account has been deactivated. Please contact administration."
+      });
+    }
+
     req.user = user;
 
     next();

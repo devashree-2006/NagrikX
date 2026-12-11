@@ -124,12 +124,14 @@ function Auth({ onBack, onAuthSuccess }) {
 
             {!isLogin && (
               <div className="auth-field">
-                <label>Full Name</label>
+                <label htmlFor="auth-name">Full Name</label>
                 <div className="auth-input-wrapper">
                   <User size={18} />
                   <input
+                    id="auth-name"
                     type="text"
                     name="name"
+                    autoComplete="name"
                     placeholder="Enter your full name"
                     value={formData.name}
                     onChange={handleChange}
@@ -140,12 +142,14 @@ function Auth({ onBack, onAuthSuccess }) {
             )}
 
             <div className="auth-field">
-              <label>Email Address</label>
+              <label htmlFor="auth-email">Email Address</label>
               <div className="auth-input-wrapper">
                 <Mail size={18} />
                 <input
+                  id="auth-email"
                   type="email"
                   name="email"
+                  autoComplete="email"
                   placeholder="Enter your email"
                   value={formData.email}
                   onChange={handleChange}
@@ -156,12 +160,14 @@ function Auth({ onBack, onAuthSuccess }) {
 
             {!isLogin && (
               <div className="auth-field">
-                <label>Phone Number</label>
+                <label htmlFor="auth-phone">Phone Number</label>
                 <div className="auth-input-wrapper">
                   <Phone size={18} />
                   <input
+                    id="auth-phone"
                     type="tel"
                     name="phone"
+                    autoComplete="tel"
                     placeholder="Enter your phone number"
                     value={formData.phone}
                     onChange={handleChange}
@@ -172,12 +178,14 @@ function Auth({ onBack, onAuthSuccess }) {
             )}
 
             <div className="auth-field">
-              <label>Password</label>
+              <label htmlFor="auth-password">Password</label>
               <div className="auth-input-wrapper">
                 <Lock size={18} />
                 <input
+                  id="auth-password"
                   type={showPassword ? "text" : "password"}
                   name="password"
+                  autoComplete={isLogin ? "current-password" : "new-password"}
                   placeholder="Enter your password"
                   value={formData.password}
                   onChange={handleChange}
@@ -203,13 +211,13 @@ function Auth({ onBack, onAuthSuccess }) {
             </div>
 
             {error && (
-              <div className="auth-message auth-error">
+              <div className="auth-message auth-error" role="alert">
                 {error}
               </div>
             )}
 
             {success && (
-              <div className="auth-message auth-success">
+              <div className="auth-message auth-success" role="status">
                 {success}
               </div>
             )}

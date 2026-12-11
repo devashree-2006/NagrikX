@@ -2,7 +2,6 @@
 import {
   ArrowRight,
   ArrowUpRight,
-  BarChart3,
   BrainCircuit,
   CheckCircle2,
   ChevronRight,
@@ -21,10 +20,16 @@ import {
   X,
 } from "lucide-react";
 import Auth from "./Auth";
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 import "./App.css";
+import API from "./api/axios";
 import Dashboard from "./Dashboard";
 import AcceptAuthorityInvite from "./AcceptAuthorityInvite";
+import AdminDashboard from "./AdminDashboard";
+import FieldOfficerDashboard from "./FieldOfficerDashboard";
+import SeniorOfficerDashboard from "./SeniorOfficerDashboard";
+import DistrictAuthorityDashboard from "./DistrictAuthorityDashboard";
+import { useEscapeKey } from "./hooks/useEscapeKey";
 
 const features = [
   {
@@ -80,52 +85,216 @@ const steps = [
   },
 ];
 
+function readStoredUser() {
+  try {
+    return JSON.parse(localStorage.getItem("nagrikx_user") || "null");
+  } catch {
+    localStorage.removeItem("nagrikx_user");
+    return null;
+  }
+}
+
 function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [trackingId, setTrackingId] = useState("");
+  const [trackingLoading, setTrackingLoading] = useState(false);
+  const [trackingError, setTrackingError] = useState("");
+  const [trackingResult, setTrackingResult] = useState(null);
   const [showDashboard, setShowDashboard] = useState(false);
   const [showAuth, setShowAuth] = useState(false);
-  const [currentUser, setCurrentUser] = useState(
-  JSON.parse(localStorage.getItem("nagrikx_user") || "null")
-);
+  const isAuthorityInvitePage =
+    window.location.pathname === "/accept-authority-invite";
 
-const isAuthorityInvitePage =
-  window.location.pathname === "/accept-authority-invite";
-
-if (isAuthorityInvitePage) {
-  return (
-    <AcceptAuthorityInvite
-      onBack={() => {
-        window.location.href = "/";
-      }}
-    />
+  const [currentUser, setCurrentUser] = useState(readStoredUser);
+  const [restoringSession, setRestoringSession] = useState(
+    Boolean(localStorage.getItem("nagrikx_token")) && !isAuthorityInvitePage
   );
-}
 
-if (showAuth) {
-  return (
-    <Auth
-      onBack={() => setShowAuth(false)}
-      onAuthSuccess={(user) => {
-        setCurrentUser(user);
-        setShowAuth(false);
-        setShowDashboard(true);
-      }}
-    />
-  );
-}
+  useEscapeKey(menuOpen, () => setMenuOpen(false));
 
-if (showDashboard) {
-  return (
-    <Dashboard
-      user={currentUser}
-      onBack={() => setShowDashboard(false)}
-    />
-  );
-}
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem("nagrikx_token");
+    localStorage.removeItem("nagrikx_user");
+    setCurrentUser(null);
+    setShowDashboard(false);
+    setShowAuth(false);
+  }, []);
+
+  const handleUserUpdate = useCallback((updatedUser) => {
+    setCurrentUser(updatedUser);
+    localStorage.setItem("nagrikx_user", JSON.stringify(updatedUser));
+  }, []);
+
+  useEffect(() => {
+    const onExpired = () => handleLogout();
+    window.addEventListener("nagrikx:session-expired", onExpired);
+    return () => window.removeEventListener("nagrikx:session-expired", onExpired);
+  }, [handleLogout]);
+
+  useEffect(() => {
+    const token = localStorage.getItem("nagrikx_token");
+    if (!token || isAuthorityInvitePage) {
+      return;
+    }
+
+    let cancelled = false;
+    API.get("/auth/me")
+      .then((res) => {
+        if (cancelled) return;
+        const verifiedUser = res.data?.user;
+        if (verifiedUser) {
+          setCurrentUser(verifiedUser);
+          localStorage.setItem("nagrikx_user", JSON.stringify(verifiedUser));
+          setShowDashboard(true);
+        } else {
+          handleLogout();
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          handleLogout();
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setRestoringSession(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthorityInvitePage, handleLogout]);
+
+  if (isAuthorityInvitePage) {
+    return (
+      <AcceptAuthorityInvite
+        onBack={() => {
+          window.location.href = "/";
+        }}
+      />
+    );
+  }
+
+  if (restoringSession) {
+    return (
+      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", background: "#F8F7FE", color: "#2B1E68" }}>
+        <p style={{ fontWeight: 600 }}>Restoring your NagrikX session...</p>
+      </div>
+    );
+  }
+
+  if (showAuth) {
+    return (
+      <Auth
+        onBack={() => setShowAuth(false)}
+        onAuthSuccess={(user) => {
+          setCurrentUser(user);
+          setShowAuth(false);
+          setShowDashboard(true);
+        }}
+      />
+    );
+  }
+
+  if (showDashboard) {
+    if (currentUser?.role === "admin") {
+      return (
+        <AdminDashboard
+          user={currentUser}
+          onBack={() => setShowDashboard(false)}
+          onLogout={handleLogout}
+          onUserUpdate={handleUserUpdate}
+        />
+      );
+    }
+
+    if (currentUser?.role === "citizen") {
+      return (
+        <Dashboard
+          user={currentUser}
+          onBack={() => setShowDashboard(false)}
+          onLogout={handleLogout}
+          onUserUpdate={handleUserUpdate}
+        />
+      );
+    }
+
+    if (currentUser?.role === "field_officer" || currentUser?.role === "officer") {
+      return (
+        <FieldOfficerDashboard
+          user={currentUser}
+          onBack={() => setShowDashboard(false)}
+          onLogout={handleLogout}
+          onUserUpdate={handleUserUpdate}
+        />
+      );
+    }
+
+    if (currentUser?.role === "senior_officer") {
+      return (
+        <SeniorOfficerDashboard
+          user={currentUser}
+          onBack={() => setShowDashboard(false)}
+          onLogout={handleLogout}
+          onUserUpdate={handleUserUpdate}
+        />
+      );
+    }
+
+    if (currentUser?.role === "district_authority") {
+      return (
+        <DistrictAuthorityDashboard
+          user={currentUser}
+          onBack={() => setShowDashboard(false)}
+          onLogout={handleLogout}
+          onUserUpdate={handleUserUpdate}
+        />
+      );
+    }
+
+    return (
+      <div style={{ padding: "40px", textAlign: "center" }}>
+        <h2>Unauthorized Access</h2>
+        <p>Your account role is not recognized for dashboard access.</p>
+        <div style={{ display: "flex", gap: "12px", justifyContent: "center", marginTop: "16px" }}>
+          <button className="button button-outline" onClick={() => setShowDashboard(false)}>
+            Back to Home
+          </button>
+          <button className="button button-primary" onClick={handleLogout}>
+            Sign Out
+          </button>
+        </div>
+      </div>
+    );
+  }
   const scrollTo = (id) => {
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
     setMenuOpen(false);
+  };
+
+  const handlePublicTrack = async (event) => {
+    if (event) event.preventDefault();
+    setTrackingError("");
+    setTrackingResult(null);
+
+    const normalized = trackingId.trim().toUpperCase();
+    if (!/^NGX-[A-Z0-9]{4,16}$/.test(normalized)) {
+      setTrackingError("Please enter a valid complaint ID (e.g. NGX-1A2B3C4D).");
+      return;
+    }
+
+    try {
+      setTrackingLoading(true);
+      const res = await API.get(`/complaints/track/${encodeURIComponent(normalized)}`);
+      setTrackingResult(res.data.tracking);
+    } catch (err) {
+      setTrackingError(
+        err.response?.data?.message || "Unable to find a complaint with that tracking ID."
+      );
+    } finally {
+      setTrackingLoading(false);
+    }
   };
 
   return (
@@ -144,23 +313,88 @@ if (showDashboard) {
             <button onClick={() => scrollTo("about")}>About</button>
             <button onClick={() => scrollTo("features")}>Features</button>
             <button onClick={() => scrollTo("how-it-works")}>How it works</button>
+            <div className="nav-mobile-auth">
+              {currentUser ? (
+                <>
+                  <button
+                    className="button button-primary"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setShowDashboard(true);
+                    }}
+                  >
+                    Dashboard <ArrowRight size={16} />
+                  </button>
+                  <button
+                    className="button button-outline"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleLogout();
+                    }}
+                  >
+                    Logout
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    className="button button-primary"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setShowAuth(true);
+                    }}
+                  >
+                    Get Started <ArrowRight size={16} />
+                  </button>
+                  <button
+                    className="button button-outline"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setShowAuth(true);
+                    }}
+                  >
+                    Login
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           
           <div className="nav-actions">
-            <button
-              className="button button-outline"
-              onClick={() => setShowAuth(true)}
-            >
-              Login
-            </button>
+            {currentUser ? (
+              <>
+                <button
+                  className="button button-outline"
+                  onClick={handleLogout}
+                >
+                  Logout
+                </button>
 
-            <button
-              className="button button-primary"
-              onClick={() => setShowAuth(true)}
-            >
-              Get Started <ArrowRight size={16} />
-            </button>
+                <button
+                  className="button button-primary"
+                  onClick={() => setShowDashboard(true)}
+                >
+                  Dashboard <ArrowRight size={16} />
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  className="button button-outline"
+                  onClick={() => setShowAuth(true)}
+                >
+                  Login
+                </button>
+
+                <button
+                  className="button button-primary"
+                  onClick={() => setShowAuth(true)}
+                >
+                  Get Started <ArrowRight size={16} />
+                </button>
+              </>
+            )}
           </div>
 
 
@@ -168,6 +402,7 @@ if (showDashboard) {
             className="mobile-menu"
             onClick={() => setMenuOpen(!menuOpen)}
             aria-label="Toggle navigation"
+            aria-expanded={menuOpen}
           >
             {menuOpen ? <X /> : <Menu />}
           </button>
@@ -370,23 +605,90 @@ if (showDashboard) {
             <div className="track-content">
               <span className="section-tag">COMPLAINT TRACKING</span>
               <h2>Your complaint.<br /><span className="gradient-text">Your visibility.</span></h2>
-              <p>Have an existing complaint ID? Enter it to get started with tracking.</p>
-              <div className="track-input">
+              <p>Have an existing complaint ID? Enter it to view live public status updates.</p>
+              <form className="track-input" onSubmit={handlePublicTrack}>
                 <Search size={19} />
                 <input
                   value={trackingId}
                   onChange={(event) => setTrackingId(event.target.value)}
-                  placeholder="Enter your complaint ID"
+                  placeholder="Enter your complaint ID (e.g. NGX-1A2B3C4D)"
                   aria-label="Complaint ID"
                 />
                 <button
+                  type="submit"
                   className="button button-primary"
-                  onClick={() => alert("Complaint tracking will be connected to the backend in a later step.")}
+                  disabled={trackingLoading}
                 >
-                  Track <ArrowRight size={16} />
+                  {trackingLoading ? "Tracking..." : "Track"} <ArrowRight size={16} />
                 </button>
-              </div>
-              <small className="track-note"><ShieldCheck size={14} /> Your complaint details remain protected.</small>
+              </form>
+              <small className="track-note"><ShieldCheck size={14} /> Your personal contact details and private documents remain protected.</small>
+
+              {trackingError && (
+                <div className="track-error-msg" role="alert">
+                  {trackingError}
+                </div>
+              )}
+
+              {trackingResult && (
+                <div className="track-result-card" aria-live="polite">
+                  <div className="track-result-head">
+                    <div>
+                      <span className="track-result-id">{trackingResult.complaintId}</span>
+                      <h4>{trackingResult.title}</h4>
+                    </div>
+                    <span className="track-status-pill">{trackingResult.status}</span>
+                  </div>
+
+                  <div className="track-result-meta">
+                    <div>
+                      <small>Category</small>
+                      <strong>{trackingResult.category}</strong>
+                    </div>
+                    <div>
+                      <small>Department</small>
+                      <strong>{trackingResult.assignedDepartment}</strong>
+                    </div>
+                    <div>
+                      <small>Area</small>
+                      <strong>{trackingResult.locationArea}</strong>
+                    </div>
+                    <div>
+                      <small>Last Updated</small>
+                      <strong>{new Date(trackingResult.lastUpdatedAt).toLocaleString()}</strong>
+                    </div>
+                  </div>
+
+                  {trackingResult.timeline?.length > 0 && (
+                    <div className="track-timeline-box">
+                      <strong>Progress Milestones</strong>
+                      <ul>
+                        {[...trackingResult.timeline].reverse().map((step, idx) => (
+                          <li key={idx}>
+                            <span>{step.action}</span>
+                            <small>
+                              {step.performedByRole?.replace(/_/g, " ")} ·{" "}
+                              {new Date(step.createdAt).toLocaleDateString()}
+                            </small>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    className="text-link"
+                    style={{ marginTop: 10 }}
+                    onClick={() => {
+                      setTrackingResult(null);
+                      setTrackingId("");
+                    }}
+                  >
+                    Clear result
+                  </button>
+                </div>
+              )}
             </div>
             <div className="track-decoration">
               <div className="track-orbit orbit-one" />

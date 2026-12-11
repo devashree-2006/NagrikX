@@ -1,4 +1,3 @@
-
 require("dotenv").config();
 
 const mongoose = require("mongoose");
@@ -19,8 +18,8 @@ const askPassword = (question) =>
     process.stdout.write(question);
 
     let password = "";
-
     const stdin = process.stdin;
+
     stdin.setRawMode(true);
     stdin.resume();
     stdin.setEncoding("utf8");
@@ -60,8 +59,8 @@ const askPassword = (question) =>
 
 async function createAdmin() {
   try {
-    if (!process.env.MONGO_URI || !process.env.JWT_SECRET) {
-      throw new Error("MONGO_URI or JWT_SECRET is missing from .env");
+    if (!process.env.MONGO_URI) {
+      throw new Error("MONGO_URI is missing from .env");
     }
 
     await mongoose.connect(process.env.MONGO_URI);
@@ -74,46 +73,48 @@ async function createAdmin() {
       return;
     }
 
-    const name = (await ask("Admin name: ")).trim();
-    const email = (await ask("Admin email: ")).trim().toLowerCase();
-    const phone = (await ask("Admin phone: ")).trim();
-    const password = await askPassword("Create admin password: ");
-
-    if (!name || !email || !phone || !password) {
-      throw new Error("All fields are required.");
-    }
+    const email = (await ask("Enter your existing account email: "))
+      .trim()
+      .toLowerCase();
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       throw new Error("Enter a valid email address.");
     }
 
-    if (password.length < 8 || password.length > 128) {
-      throw new Error("Password must contain 8 to 128 characters.");
+    const user = await User.findOne({ email });
+
+    if (!user) {
+      throw new Error("No account found with this email.");
     }
 
-    const existingUser = await User.findOne({ email });
-
-    if (existingUser) {
+    if (user.role !== "citizen") {
       throw new Error(
-        "This email already belongs to an account. Use another email."
+        "Only an existing citizen account can be promoted."
       );
     }
 
-    const hashedPassword = await bcrypt.hash(password, 12);
+    if (user.accountStatus !== "active") {
+      throw new Error("This account is not active.");
+    }
 
-    const admin = await User.create({
-      name,
-      email,
-      phone,
-      password: hashedPassword,
-      role: "admin",
-      accountStatus: "active"
-    });
+    const password = await askPassword(
+      "Enter your existing account password: "
+    );
 
-    console.log("\nAdmin account created successfully.");
-    console.log("Name:", admin.name);
-    console.log("Email:", admin.email);
-    console.log("Role:", admin.role);
+    const isMatch = await bcrypt.compare(password, user.password);
+
+    if (!isMatch) {
+      throw new Error("Incorrect account password. Promotion stopped.");
+    }
+
+    user.role = "admin";
+    await user.save();
+
+    console.log("\nAdmin promotion successful!");
+    console.log("Name:", user.name);
+    console.log("Email:", user.email);
+    console.log("Role:", user.role);
+
     console.log("\nYou can now log in through NagrikX.");
   } catch (error) {
     console.error("\nAdmin setup failed:", error.message);

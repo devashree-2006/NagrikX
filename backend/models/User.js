@@ -63,6 +63,13 @@ const userSchema = new mongoose.Schema(
       type: String,
       enum: ["active", "inactive"],
       default: "active"
+    },
+
+    notificationPreferences: {
+      emailStatusUpdates: { type: Boolean, default: true },
+      emailAssignments: { type: Boolean, default: true },
+      emailEscalations: { type: Boolean, default: true },
+      emailInfoRequests: { type: Boolean, default: true }
     }
   },
   {

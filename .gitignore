@@ -11,6 +11,10 @@ node_modules/
 dist/
 build/
 
+# Uploaded evidence files
+uploads/
+backend/uploads/
+
 # Logs
 *.log
 

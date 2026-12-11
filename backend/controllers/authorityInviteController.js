@@ -148,6 +148,13 @@ const createAuthorityInvite = async (req, res) => {
       });
     }
 
+    // Remove any stale expired unaccepted invites for this email so re-inviting succeeds cleanly
+    await AuthorityInvite.deleteMany({
+      email: normalizedEmail,
+      acceptedAt: null,
+      expiresAt: { $lte: new Date() }
+    });
+
     // Generate secure invitation token
     const rawToken = crypto.randomBytes(32).toString("hex");
 
@@ -208,6 +215,153 @@ const createAuthorityInvite = async (req, res) => {
   }
 };
 
+const listAuthorityInvites = async (req, res) => {
+  try {
+    const status = String(req.query.status || "pending");
+    const now = new Date();
+    const filter = {};
+
+    if (status === "pending") {
+      filter.acceptedAt = null;
+      filter.expiresAt = { $gt: now };
+    } else if (status === "expired") {
+      filter.acceptedAt = null;
+      filter.expiresAt = { $lte: now };
+    } else if (status === "accepted") {
+      filter.acceptedAt = { $ne: null };
+    }
+
+    const invites = await AuthorityInvite.find(filter)
+      .populate("invitedBy", "name email")
+      .populate("reportsTo", "name role department")
+      .sort({ createdAt: -1 })
+      .limit(100);
+
+    return res.status(200).json({
+      success: true,
+      invites
+    });
+  } catch (error) {
+    console.error("List authority invitations error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to fetch authority invitations."
+    });
+  }
+};
+
+const revokeAuthorityInvite = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(String(id || ""))) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid invitation ID."
+      });
+    }
+
+    const invite = await AuthorityInvite.findById(id);
+    if (!invite) {
+      return res.status(404).json({
+        success: false,
+        message: "Invitation not found."
+      });
+    }
+
+    if (invite.acceptedAt) {
+      return res.status(400).json({
+        success: false,
+        message: "Accepted invitations cannot be revoked."
+      });
+    }
+
+    await AuthorityInvite.deleteOne({ _id: invite._id });
+
+    return res.status(200).json({
+      success: true,
+      message: `Invitation for ${invite.email} has been revoked.`
+    });
+  } catch (error) {
+    console.error("Revoke authority invitation error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to revoke authority invitation."
+    });
+  }
+};
+
+const resendAuthorityInvite = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!/^[0-9a-fA-F]{24}$/.test(String(id || ""))) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid invitation ID."
+      });
+    }
+
+    const invite = await AuthorityInvite.findById(id).select("+tokenHash");
+    if (!invite) {
+      return res.status(404).json({
+        success: false,
+        message: "Invitation not found."
+      });
+    }
+
+    if (invite.acceptedAt) {
+      return res.status(400).json({
+        success: false,
+        message: "This invitation has already been accepted."
+      });
+    }
+
+    const previousTokenHash = invite.tokenHash;
+    const previousExpiresAt = invite.expiresAt;
+
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const newTokenHash = crypto
+      .createHash("sha256")
+      .update(rawToken)
+      .digest("hex");
+
+    invite.tokenHash = newTokenHash;
+    invite.expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await invite.save();
+
+    try {
+      await sendAuthorityInviteEmail({
+        email: invite.email,
+        name: invite.name,
+        role: invite.role,
+        token: rawToken
+      });
+    } catch (emailError) {
+      invite.tokenHash = previousTokenHash;
+      invite.expiresAt = previousExpiresAt;
+      await invite.save().catch(() => {});
+      throw emailError;
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Invitation re-sent to ${invite.email}.`,
+      expiresAt: invite.expiresAt
+    });
+  } catch (error) {
+    console.error(
+      "Resend authority invitation error:",
+      error.response?.data || error.message
+    );
+    return res.status(500).json({
+      success: false,
+      message: "Unable to resend authority invitation."
+    });
+  }
+};
+
 module.exports = {
-  createAuthorityInvite
+  createAuthorityInvite,
+  listAuthorityInvites,
+  revokeAuthorityInvite,
+  resendAuthorityInvite
 };

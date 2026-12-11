@@ -45,7 +45,15 @@ const timelineSchema = new mongoose.Schema(
     },
     performedByRole: {
       type: String,
-      enum: ["citizen", "officer", "admin", "system"],
+      enum: [
+        "citizen",
+        "officer",
+        "field_officer",
+        "senior_officer",
+        "district_authority",
+        "admin",
+        "system",
+      ],
       default: "system",
     },
     createdAt: {
@@ -118,8 +126,26 @@ const complaintSchema = new mongoose.Schema(
       },
     },
 
+    administrativeArea: {
+      type: String,
+      trim: true,
+      default: "",
+      index: true,
+    },
+
+    priority: {
+      type: String,
+      enum: ["Low", "Medium", "High", "Critical"],
+      default: "Medium",
+      index: true,
+    },
+
     evidence: [
       {
+        filename: String,
+        originalName: String,
+        mimeType: String,
+        size: Number,
         url: String,
         publicId: String,
         uploadedAt: {
@@ -141,16 +167,58 @@ const complaintSchema = new mongoose.Schema(
       default: null,
     },
 
+    assignedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    assignedAt: {
+      type: Date,
+      default: null,
+    },
+
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    verifiedAt: {
+      type: Date,
+      default: null,
+    },
+
+    rejectedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    rejectedAt: {
+      type: Date,
+      default: null,
+    },
+
+    rejectionReason: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
     status: {
       type: String,
       enum: [
         "Submitted",
         "Under Review",
+        "Under Verification",
+        "Verified",
         "Assigned",
         "In Progress",
         "Resolution Submitted",
         "Reopened",
         "Verified Resolved",
+        "Resolved",
         "Escalated",
         "Rejected",
       ],
@@ -198,6 +266,110 @@ const complaintSchema = new mongoose.Schema(
     dueDate: {
       type: Date,
       default: null,
+      index: true,
+    },
+
+    slaApproachingNotifiedAt: {
+      type: Date,
+      default: null,
+    },
+
+    lastSlaEscalatedLevel: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    lastSlaEscalatedAt: {
+      type: Date,
+      default: null,
+    },
+
+    inspectionNotes: [
+      {
+        note: {
+          type: String,
+          required: true,
+          trim: true,
+          maxlength: 2000,
+        },
+        addedBy: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          required: true,
+        },
+        addedByRole: {
+          type: String,
+          default: "field_officer",
+        },
+        addedAt: {
+          type: Date,
+          default: Date.now,
+        },
+      },
+    ],
+
+    infoRequests: [
+      {
+        message: {
+          type: String,
+          required: true,
+          trim: true,
+          maxlength: 1000,
+        },
+        requestedBy: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          required: true,
+        },
+        requestedAt: {
+          type: Date,
+          default: Date.now,
+        },
+        response: {
+          type: String,
+          trim: true,
+          default: "",
+        },
+        respondedAt: {
+          type: Date,
+          default: null,
+        },
+      },
+    ],
+
+    reviewedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    reviewedAt: {
+      type: Date,
+      default: null,
+    },
+
+    reviewRemarks: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    escalatedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    escalatedAt: {
+      type: Date,
+      default: null,
+    },
+
+    escalationReason: {
+      type: String,
+      trim: true,
+      default: "",
     },
 
     escalationLevel: {
@@ -241,6 +413,18 @@ const complaintSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+
+    reopenCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    reopenReason: {
+      type: String,
+      trim: true,
+      default: "",
+    },
   },
   { timestamps: true }
 );
@@ -252,5 +436,10 @@ complaintSchema.pre("validate", function () {
       .toUpperCase()}`;
   }
 });
+
+complaintSchema.index({ createdAt: -1, status: 1 });
+complaintSchema.index({ assignedDepartment: 1, createdAt: -1 });
+complaintSchema.index({ assignedOfficer: 1, status: 1 });
+complaintSchema.index({ category: 1, createdAt: -1 });
 
 module.exports = mongoose.model("Complaint", complaintSchema);

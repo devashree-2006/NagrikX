@@ -65,7 +65,7 @@
   gap: 34px;
 }
 
-.nav-links button,
+.nav-links > button,
 .footer-links button {
   border: 0;
   background: none;
@@ -75,7 +75,7 @@
   transition: color .2s;
 }
 
-.nav-links button:hover,
+.nav-links > button:hover,
 .footer-links button:hover {
   color: #5C49E6;
 }
@@ -925,6 +925,10 @@
   font-size: 10px;
 }
 
+.nav-mobile-auth {
+  display: none;
+}
+
 @media (max-width: 1000px) {
   .hero {
     gap: 30px;
@@ -944,6 +948,17 @@
 }
 
 @media (max-width: 760px) {
+  .nav-mobile-auth {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 10px;
+    border-top: 1px solid #E3E1F5;
+  }
+
+  .nav-mobile-auth .button {
+    width: 100%;
+  }
   .section-container,
   .nav-inner {
     width: min(100% - 36px, 560px);
@@ -1140,5 +1155,119 @@
   *::after {
     scroll-behavior: auto !important;
     transition-duration: .01ms !important;
+  }
+}
+
+
+/* Phase 3 Public Complaint Tracking Result */
+.track-error-msg {
+  margin-top: 12px;
+  max-width: 470px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #FFF0F0;
+  border: 1px solid #F4D0D0;
+  color: #B73535;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.track-result-card {
+  margin-top: 16px;
+  max-width: 560px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: #FFFFFF;
+  border: 1px solid #E3E1F5;
+  box-shadow: 0 12px 30px rgba(66, 48, 135, 0.08);
+  text-align: left;
+}
+
+.track-result-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #F0EFF8;
+}
+
+.track-result-id {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 800;
+  color: #5C49E6;
+}
+
+.track-result-head h4 {
+  margin-top: 3px;
+  font-size: 15px;
+  color: #03053C;
+}
+
+.track-status-pill {
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: #F2EFFD;
+  color: #5C49E6;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.track-result-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.track-result-meta small {
+  display: block;
+  font-size: 10px;
+  color: #9190A9;
+}
+
+.track-result-meta strong {
+  font-size: 12px;
+  color: #03053C;
+}
+
+.track-timeline-box {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #F0EFF8;
+}
+
+.track-timeline-box > strong {
+  display: block;
+  font-size: 11px;
+  color: #03053C;
+  margin-bottom: 8px;
+}
+
+.track-timeline-box ul {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.track-timeline-box li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #4D4B68;
+}
+
+.track-timeline-box li small {
+  color: #9190A9;
+  text-transform: capitalize;
+}
+
+@media (max-width: 560px) {
+  .track-result-meta {
+    grid-template-columns: 1fr;
   }
 }
