@@ -13,6 +13,7 @@ const {
   trackPublicComplaint,
   analyzeComplaintDraft,
   getActiveDepartmentsForCitizen,
+  reverseGeocodeCoordinates,
 } = require("../controllers/complaintController");
 
 const protect = require("../middleware/authMiddleware");
@@ -30,6 +31,9 @@ router.get("/:id/evidence/:filename", getComplaintEvidence);
 
 // Active civic departments lookup for filing & triage
 router.get("/departments/active", getActiveDepartmentsForCitizen);
+
+// Reverse geocode GPS/map pin coordinates to a readable street address & locality
+router.get("/geocode/reverse", reverseGeocodeCoordinates);
 
 // AI complaint analysis & duplicate check (available to citizens and review roles)
 router.post(

@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const axios = require("axios");
 const Complaint = require("../models/Complaint");
 const Department = require("../models/Department");
 const { UPLOAD_DIR, cleanupFiles } = require("../middleware/uploadMiddleware");
@@ -357,16 +358,23 @@ const getMyComplaints = async (req, res) => {
     const dateToParam = asCleanString(req.query.dateTo);
     if (dateFromParam || dateToParam) {
       const createdAtFilter = {};
+      const dateOnlyRegex = /^\d{4}-\d{2}-\d{2}$/;
       if (dateFromParam) {
-        const fromDate = new Date(dateFromParam);
+        const fromDate = dateOnlyRegex.test(dateFromParam)
+          ? new Date(`${dateFromParam}T00:00:00`)
+          : new Date(dateFromParam);
         if (!Number.isNaN(fromDate.getTime())) {
           createdAtFilter.$gte = fromDate;
         }
       }
       if (dateToParam) {
-        const toDate = new Date(dateToParam);
+        const toDate = dateOnlyRegex.test(dateToParam)
+          ? new Date(`${dateToParam}T23:59:59.999`)
+          : new Date(dateToParam);
         if (!Number.isNaN(toDate.getTime())) {
-          toDate.setHours(23, 59, 59, 999);
+          if (!dateOnlyRegex.test(dateToParam)) {
+            toDate.setHours(23, 59, 59, 999);
+          }
           createdAtFilter.$lte = toDate;
         }
       }
@@ -991,6 +999,88 @@ const getActiveDepartmentsForCitizen = async (req, res) => {
   }
 };
 
+// Reverse geocode coordinates into a readable address and locality using OpenStreetMap Nominatim
+const reverseGeocodeCoordinates = async (req, res) => {
+  try {
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid latitude and longitude coordinates are required.",
+      });
+    }
+
+    const response = await axios.get("https://nominatim.openstreetmap.org/reverse", {
+      params: {
+        format: "jsonv2",
+        lat,
+        lon: lng,
+        addressdetails: 1,
+        zoom: 18,
+      },
+      headers: {
+        "User-Agent": "NagrikX-CivicPlatform/1.0",
+        "Accept-Language": "en",
+      },
+      timeout: 6000,
+    });
+
+    const data = response.data || {};
+    const addr = data.address || {};
+
+    const streetParts = [
+      addr.road || addr.pedestrian || addr.footway || addr.residential,
+      addr.neighbourhood || addr.quarter || addr.hamlet,
+      addr.suburb || addr.city_district || addr.town || addr.village || addr.city,
+      addr.state,
+    ].filter((part) => typeof part === "string" && part.trim());
+
+    const uniqueParts = Array.from(new Set(streetParts));
+    const readableAddress = (
+      uniqueParts.length >= 2 ? uniqueParts.join(", ") : data.display_name || uniqueParts[0] || ""
+    )
+      .trim()
+      .slice(0, 300);
+
+    const locality = String(
+      addr.city ||
+        addr.town ||
+        addr.village ||
+        addr.suburb ||
+        addr.city_district ||
+        addr.state_district ||
+        addr.county ||
+        ""
+    )
+      .trim()
+      .slice(0, 150);
+
+    return res.status(200).json({
+      success: true,
+      available: Boolean(readableAddress),
+      address: readableAddress,
+      locality,
+    });
+  } catch (error) {
+    console.warn("Reverse geocoding fallback:", error.message);
+    return res.status(200).json({
+      success: true,
+      available: false,
+      address: "",
+      locality: "",
+    });
+  }
+};
+
 module.exports = {
   createComplaint,
   getCitizenOverview,
@@ -1003,4 +1093,5 @@ module.exports = {
   trackPublicComplaint,
   analyzeComplaintDraft,
   getActiveDepartmentsForCitizen,
+  reverseGeocodeCoordinates,
 };

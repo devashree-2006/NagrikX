@@ -80,6 +80,16 @@ a {
   color: #2B1E68;
 }
 
+@keyframes nx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: nx-spin 0.9s linear infinite;
+}
+
 .evidence-chip-btn {
   display: inline-flex;
   align-items: center;

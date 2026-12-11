@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   LayoutDashboard,
   FileText,
@@ -27,6 +27,7 @@ import {
   ExternalLink,
   Upload,
   BrainCircuit,
+  Loader2,
 } from "lucide-react";
 import API from "./api/axios";
 import "./Dashboard.css";
@@ -144,8 +145,7 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
     search: "",
     status: "All",
     category: "All",
-    dateFrom: "",
-    dateTo: "",
+    submittedDate: "",
     page: 1,
   });
   const [loadingList, setLoadingList] = useState(false);
@@ -170,6 +170,15 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
   const [confirmNotDuplicate, setConfirmNotDuplicate] = useState(false);
   const [submittingComplaint, setSubmittingComplaint] = useState(false);
   const [submitMessage, setSubmitMessage] = useState({ type: "", text: "", complaintId: "" });
+  const [submittedComplaintSummary, setSubmittedComplaintSummary] = useState(null);
+  const [highlightedComplaint, setHighlightedComplaint] = useState(null);
+  const [detectedAddressHint, setDetectedAddressHint] = useState(null);
+  const addressEditedManuallyRef = useRef(false);
+  const areaEditedManuallyRef = useRef(false);
+  const locationInputRef = useRef(null);
+  const submitInFlightRef = useRef(false);
+  const redirectTimerRef = useRef(null);
+  const skipNextAutoLoadRef = useRef(false);
 
   // Detail modal & lifecycle state
   const [detailComplaint, setDetailComplaint] = useState(null);
@@ -203,7 +212,20 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
   const [passwordNotice, setPasswordNotice] = useState({ type: "", text: "" });
   const [savingPassword, setSavingPassword] = useState(false);
 
+  const clearRedirectTimer = useCallback(() => {
+    if (redirectTimerRef.current) {
+      clearTimeout(redirectTimerRef.current);
+      redirectTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearRedirectTimer(), [clearRedirectTimer]);
+
   const selectPage = (page) => {
+    clearRedirectTimer();
+    if (page !== "Submit Complaint") {
+      setSubmittedComplaintSummary(null);
+    }
     setActivePage(page);
     setSidebarOpen(false);
     setPageBanner({ type: "", text: "" });
@@ -231,8 +253,10 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
         if (active.search.trim()) params.search = active.search.trim();
         if (active.status !== "All") params.status = active.status;
         if (active.category !== "All") params.category = active.category;
-        if (active.dateFrom) params.dateFrom = active.dateFrom;
-        if (active.dateTo) params.dateTo = active.dateTo;
+        if (active.submittedDate) {
+          params.dateFrom = active.submittedDate;
+          params.dateTo = active.submittedDate;
+        }
 
         const res = await API.get("/complaints/my", { params });
         setMyComplaints(res.data.complaints || []);
@@ -266,9 +290,42 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
     return () => clearTimeout(timer);
   }, [loadOverview]);
 
+  const navigateToTrackingWithComplaint = useCallback(
+    async (complaintObj) => {
+      clearRedirectTimer();
+      setSubmittedComplaintSummary(null);
+      setSubmitMessage({ type: "", text: "", complaintId: "" });
+      const cleanFilters = {
+        search: "",
+        status: "All",
+        category: "All",
+        submittedDate: "",
+        page: 1,
+      };
+      setFilters(cleanFilters);
+      if (complaintObj?._id) {
+        setHighlightedComplaint(complaintObj);
+        setMyComplaints((prev) => [
+          complaintObj,
+          ...prev.filter((item) => item._id !== complaintObj._id),
+        ]);
+      }
+      skipNextAutoLoadRef.current = true;
+      setActivePage("My Complaints");
+      setSidebarOpen(false);
+      setPageBanner({ type: "", text: "" });
+      await loadMyComplaints(cleanFilters);
+    },
+    [clearRedirectTimer, loadMyComplaints]
+  );
+
   useEffect(() => {
     const timer = setTimeout(() => {
       if (activePage === "My Complaints") {
+        if (skipNextAutoLoadRef.current) {
+          skipNextAutoLoadRef.current = false;
+          return;
+        }
         loadMyComplaints();
       }
     }, 0);
@@ -326,6 +383,17 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
       });
       setAiAnalysisResult(res.data);
       setConfirmNotDuplicate(false);
+      const ai = res.data?.ai;
+      if (ai?.available && ai.suggestedCategory) {
+        setFormState((prev) => ({
+          ...prev,
+          category: prev.category || ai.suggestedCategory,
+          department:
+            prev.department ||
+            ai.recommendedDepartment ||
+            prev.department,
+        }));
+      }
     } catch (err) {
       setAiError(
         err.response?.data?.message || "Unable to analyze complaint draft right now."
@@ -373,7 +441,11 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
 
   const handleSubmitComplaint = async (event) => {
     event.preventDefault();
+    if (submitInFlightRef.current || submittingComplaint) return;
+
+    clearRedirectTimer();
     setSubmitMessage({ type: "", text: "", complaintId: "" });
+    setSubmittedComplaintSummary(null);
 
     if (
       !formState.title.trim() ||
@@ -390,6 +462,7 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
     }
 
     try {
+      submitInFlightRef.current = true;
       setSubmittingComplaint(true);
       const payload = new FormData();
       payload.append("title", formState.title.trim());
@@ -435,6 +508,14 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
         text: res.data.message || "Complaint submitted successfully.",
         complaintId: created?.complaintId || "",
       });
+      setSubmittedComplaintSummary(created || null);
+
+      if (created?._id) {
+        setMyComplaints((prev) => [
+          created,
+          ...prev.filter((item) => item._id !== created._id),
+        ]);
+      }
 
       setFormState({
         title: "",
@@ -450,14 +531,25 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
       setAiAnalysisResult(null);
       setAiError("");
       setConfirmNotDuplicate(false);
+      setDetectedAddressHint(null);
+      addressEditedManuallyRef.current = false;
+      areaEditedManuallyRef.current = false;
       await loadOverview();
+
+      if (created?._id) {
+        redirectTimerRef.current = setTimeout(() => {
+          navigateToTrackingWithComplaint(created);
+        }, 2500);
+      }
     } catch (err) {
+      setSubmittedComplaintSummary(null);
       setSubmitMessage({
         type: "error",
         text: err.response?.data?.message || "Unable to submit complaint right now.",
         complaintId: "",
       });
     } finally {
+      submitInFlightRef.current = false;
       setSubmittingComplaint(false);
     }
   };
@@ -889,24 +981,22 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
               ))}
             </select>
 
-            <input
-              type="date"
-              className="c-filter-input"
-              aria-label="From date"
-              value={filters.dateFrom}
-              onChange={(e) =>
-                setFilters((prev) => ({ ...prev, dateFrom: e.target.value, page: 1 }))
-              }
-            />
-            <input
-              type="date"
-              className="c-filter-input"
-              aria-label="To date"
-              value={filters.dateTo}
-              onChange={(e) =>
-                setFilters((prev) => ({ ...prev, dateTo: e.target.value, page: 1 }))
-              }
-            />
+            <label className="c-date-filter">
+              <span>Submitted date</span>
+              <input
+                type="date"
+                className="c-filter-input"
+                aria-label="Filter by submitted date"
+                value={filters.submittedDate}
+                onChange={(e) =>
+                  setFilters((prev) => ({
+                    ...prev,
+                    submittedDate: e.target.value,
+                    page: 1,
+                  }))
+                }
+              />
+            </label>
 
             <button
               className="dash-primary-btn"
@@ -915,6 +1005,47 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
               Filter
             </button>
           </div>
+
+          {highlightedComplaint && (
+            <div className="nx-new-complaint-highlight" role="status">
+              <div className="nx-highlight-top">
+                <div className="nx-highlight-title-group">
+                  <span className="nx-new-pill">Newly Submitted</span>
+                  <span className="nx-tracking-id-chip">
+                    {highlightedComplaint.complaintId}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="nx-dismiss-btn"
+                  aria-label="Dismiss highlight"
+                  onClick={() => setHighlightedComplaint(null)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="nx-highlight-body">
+                <div>
+                  <strong>{highlightedComplaint.title}</strong>
+                  <div className="nx-highlight-meta">
+                    <span>Category: {highlightedComplaint.category}</span>
+                    <span>Submitted: {formatDateTime(highlightedComplaint.createdAt)}</span>
+                    <span>
+                      Status: <CitizenStatusBadge status={highlightedComplaint.status} />
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="dash-primary-btn"
+                  style={{ minHeight: 38, padding: "0 15px", fontSize: 12.5 }}
+                  onClick={() => openComplaintDetail(highlightedComplaint._id)}
+                >
+                  View Details / Track Complaint <ArrowRight size={15} />
+                </button>
+              </div>
+            </div>
+          )}
 
           {loadingList ? (
             <div className="empty-state"><p>Loading your complaints...</p></div>
@@ -940,9 +1071,21 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {myComplaints.map((c) => (
-                      <tr key={c._id}>
-                        <td><strong>{c.complaintId}</strong></td>
+                    {myComplaints.map((c) => {
+                      const isNewlySubmitted = highlightedComplaint?._id === c._id;
+                      return (
+                      <tr
+                        key={c._id}
+                        className={isNewlySubmitted ? "nx-row-highlight" : ""}
+                      >
+                        <td>
+                          <strong>{c.complaintId}</strong>
+                          {isNewlySubmitted && (
+                            <span className="nx-new-pill" style={{ marginLeft: 7 }}>
+                              NEW
+                            </span>
+                          )}
+                        </td>
                         <td>
                           <div style={{ fontWeight: 700 }}>{c.title}</div>
                           <small style={{ color: "#9190A9" }}>{c.category} · {c.location?.address}</small>
@@ -961,11 +1104,12 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
                             className="dash-filter-btn"
                             onClick={() => openComplaintDetail(c._id)}
                           >
-                            View & Track
+                            View Details
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1023,39 +1167,96 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
             <span className="form-step-label">GUIDED FILING</span>
           </div>
 
-          {submitMessage.text && (
-            <div className={`citizen-alert ${submitMessage.type}`} role="status">
-              {submitMessage.type === "success" ? (
-                <CheckCircle2 size={17} />
-              ) : (
-                <AlertCircle size={17} />
-              )}
-              <div style={{ flex: 1 }}>
-                {submitMessage.text}
-                {submitMessage.complaintId && (
-                  <span style={{ marginLeft: 8, fontWeight: 800 }}>
-                    Tracking ID: {submitMessage.complaintId}
-                  </span>
-                )}
+          {submitMessage.type === "success" && submittedComplaintSummary ? (
+            <div className="nx-submit-success-card" role="status" aria-live="polite">
+              <div className="nx-success-icon-wrap">
+                <CheckCircle2 size={28} />
               </div>
-              {submitMessage.complaintId && (
-                <button
-                  type="button"
-                  className="dash-filter-btn"
-                  onClick={() => {
-                    const next = { ...filters, search: submitMessage.complaintId, page: 1 };
-                    setFilters(next);
-                    selectPage("My Complaints");
-                    loadMyComplaints(next);
-                  }}
-                >
-                  Track Now
-                </button>
-              )}
-            </div>
-          )}
+              <div className="nx-success-content">
+                <div className="nx-success-header-row">
+                  <div>
+                    <h3>Complaint Submitted Successfully</h3>
+                    <p>
+                      Your civic grievance has been recorded and routed for verification.
+                    </p>
+                  </div>
+                  <div className="nx-tracking-id-box">
+                    <small>Complaint Tracking ID</small>
+                    <strong>{submittedComplaintSummary.complaintId}</strong>
+                  </div>
+                </div>
 
-          <form className="complaint-form" onSubmit={handleSubmitComplaint}>
+                <div className="nx-success-summary-grid">
+                  <div>
+                    <small>Title</small>
+                    <strong>{submittedComplaintSummary.title}</strong>
+                  </div>
+                  <div>
+                    <small>Category</small>
+                    <strong>{submittedComplaintSummary.category}</strong>
+                  </div>
+                  <div>
+                    <small>Submitted On</small>
+                    <strong>{formatDateTime(submittedComplaintSummary.createdAt)}</strong>
+                  </div>
+                  <div>
+                    <small>Current Status</small>
+                    <div>
+                      <CitizenStatusBadge status={submittedComplaintSummary.status} />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="nx-redirect-notice">
+                  <Loader2 size={15} className="spin" />
+                  <span>
+                    Redirecting you to <strong>My Complaints</strong> to track your report automatically...
+                  </span>
+                </div>
+
+                <div className="nx-success-actions">
+                  <button
+                    type="button"
+                    className="dash-primary-btn"
+                    onClick={() => navigateToTrackingWithComplaint(submittedComplaintSummary)}
+                  >
+                    View Details / Track Complaint <ArrowRight size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="dash-secondary-btn"
+                    onClick={() => {
+                      clearRedirectTimer();
+                      setSubmittedComplaintSummary(null);
+                      setSubmitMessage({ type: "", text: "", complaintId: "" });
+                    }}
+                  >
+                    Submit Another Complaint
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {submitMessage.text && (
+                <div className={`citizen-alert ${submitMessage.type}`} role="alert">
+                  {submitMessage.type === "success" ? (
+                    <CheckCircle2 size={17} />
+                  ) : (
+                    <AlertCircle size={17} />
+                  )}
+                  <div style={{ flex: 1 }}>
+                    {submitMessage.text}
+                    {submitMessage.complaintId && (
+                      <span style={{ marginLeft: 8, fontWeight: 800 }}>
+                        Tracking ID: {submitMessage.complaintId}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <form className="complaint-form" onSubmit={handleSubmitComplaint}>
             <div className="form-field">
               <label htmlFor="complaint-title">1. Complaint title</label>
               <input
@@ -1278,13 +1479,44 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
               <div className="form-field">
                 <label htmlFor="location">3. Address / exact location</label>
                 <input
+                  ref={locationInputRef}
                   id="location"
                   value={formState.location}
-                  onChange={(e) => setFormState({ ...formState, location: e.target.value })}
+                  onChange={(e) => {
+                    addressEditedManuallyRef.current = Boolean(e.target.value.trim());
+                    setFormState({ ...formState, location: e.target.value });
+                  }}
                   placeholder="Enter street, landmark, or locality"
                   maxLength={300}
                   required
                 />
+                {detectedAddressHint?.address &&
+                  detectedAddressHint.address !== formState.location && (
+                    <div className="loc-suggestion-chip">
+                      <span>
+                        {detectedAddressHint.source === "gps"
+                          ? "Detected GPS address:"
+                          : "Pinned address:"}{" "}
+                        <strong>{detectedAddressHint.address}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          addressEditedManuallyRef.current = false;
+                          areaEditedManuallyRef.current = false;
+                          setFormState((prev) => ({
+                            ...prev,
+                            location: detectedAddressHint.address,
+                            administrativeArea:
+                              detectedAddressHint.locality || prev.administrativeArea,
+                          }));
+                          setDetectedAddressHint(null);
+                        }}
+                      >
+                        Use detected address
+                      </button>
+                    </div>
+                  )}
               </div>
 
               <div className="form-field">
@@ -1292,9 +1524,10 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
                 <input
                   id="admin-area"
                   value={formState.administrativeArea}
-                  onChange={(e) =>
-                    setFormState({ ...formState, administrativeArea: e.target.value })
-                  }
+                  onChange={(e) => {
+                    areaEditedManuallyRef.current = Boolean(e.target.value.trim());
+                    setFormState({ ...formState, administrativeArea: e.target.value });
+                  }}
                   placeholder="e.g. Mangalore"
                   maxLength={150}
                 />
@@ -1307,6 +1540,36 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
               onChange={({ latitude, longitude }) =>
                 setFormState((prev) => ({ ...prev, latitude, longitude }))
               }
+              onAddressResolved={({ address, locality, source, forceApply }) => {
+                if (!address) return;
+                if (forceApply || !addressEditedManuallyRef.current) {
+                  addressEditedManuallyRef.current = false;
+                  setDetectedAddressHint(null);
+                  setFormState((prev) => ({
+                    ...prev,
+                    location: address,
+                    administrativeArea:
+                      forceApply || !areaEditedManuallyRef.current
+                        ? locality || prev.administrativeArea
+                        : prev.administrativeArea,
+                  }));
+                } else {
+                  setDetectedAddressHint({ address, locality, source });
+                }
+              }}
+              onSwitchToManual={() => {
+                setDetectedAddressHint(null);
+                if (!addressEditedManuallyRef.current) {
+                  setFormState((prev) => ({
+                    ...prev,
+                    location: "",
+                    administrativeArea: areaEditedManuallyRef.current
+                      ? prev.administrativeArea
+                      : "",
+                  }));
+                }
+                setTimeout(() => locationInputRef.current?.focus(), 0);
+              }}
             />
 
             <div className="form-field">
@@ -1350,6 +1613,7 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
               <button
                 type="button"
                 className="dash-secondary-btn"
+                disabled={submittingComplaint}
                 onClick={() => selectPage("Overview")}
               >
                 Cancel
@@ -1359,11 +1623,20 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
                 className="dash-primary-btn"
                 disabled={submittingComplaint || needsDuplicateConfirm}
               >
-                {submittingComplaint ? "Submitting Complaint..." : "5. Submit Complaint"}
-                <ArrowRight size={16} />
+                {submittingComplaint ? (
+                  <>
+                    <Loader2 size={16} className="spin" /> Submitting Complaint...
+                  </>
+                ) : (
+                  <>
+                    5. Submit Complaint <ArrowRight size={16} />
+                  </>
+                )}
               </button>
             </div>
           </form>
+            </>
+          )}
         </section>
       );
     }

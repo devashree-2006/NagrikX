@@ -16,7 +16,38 @@ const ALLOWED_CATEGORIES = [
 ];
 
 const CLOSED_STATUSES = ["Verified Resolved", "Resolved", "Rejected"];
-const AI_TIMEOUT_MS = 10000;
+const AI_TIMEOUT_MS = 20000;
+
+const extractJsonObject = (rawText) => {
+  const cleaned = String(rawText || "")
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  if (!cleaned) return null;
+  try {
+    const direct = JSON.parse(cleaned);
+    if (direct && typeof direct === "object" && !Array.isArray(direct)) return direct;
+  } catch {
+    // Fall through to brace extraction
+  }
+  const firstBrace = cleaned.indexOf("{");
+  const lastBrace = cleaned.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    try {
+      const sliced = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+      if (sliced && typeof sliced === "object" && !Array.isArray(sliced)) return sliced;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+};
+
+const redactSecretsFromLog = (msg) =>
+  String(msg || "Unknown error")
+    .replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]")
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_KEY]");
 
 const STOP_WORDS = new Set([
   "the", "and", "for", "with", "that", "this", "from", "near", "have", "has",
@@ -204,7 +235,9 @@ const invokeGeminiAnalysis = async ({
   departments,
   duplicateCandidates,
 }) => {
-  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+  const apiKey = (process.env.GEMINI_API_KEY || "")
+    .trim()
+    .replace(/^["']|["']$/g, "");
   if (!apiKey) {
     return {
       available: false,
@@ -214,7 +247,11 @@ const invokeGeminiAnalysis = async ({
     };
   }
 
-  const model = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
+  const rawModel = (process.env.GEMINI_MODEL || "gemini-2.5-flash")
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .replace(/^models\//i, "");
+  const model = rawModel || "gemini-2.5-flash";
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model
   )}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -266,6 +303,14 @@ const invokeGeminiAnalysis = async ({
   };
 
   try {
+    const generationConfig = {
+      temperature: 0.1,
+      responseMimeType: "application/json",
+    };
+    if (/^gemini-2\.5-/i.test(model)) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
     const response = await axios.post(
       endpoint,
       {
@@ -281,10 +326,7 @@ const invokeGeminiAnalysis = async ({
             ],
           },
         ],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: "application/json",
-        },
+        generationConfig,
       },
       {
         headers: { "Content-Type": "application/json" },
@@ -292,8 +334,15 @@ const invokeGeminiAnalysis = async ({
       }
     );
 
+    const candidate = response.data?.candidates?.[0];
+    const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
     const rawText =
-      response.data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      parts
+        .filter((p) => p && !p.thought && typeof p.text === "string")
+        .map((p) => p.text)
+        .join("\n") ||
+      parts[0]?.text ||
+      "";
     if (!rawText) {
       return {
         available: false,
@@ -302,10 +351,8 @@ const invokeGeminiAnalysis = async ({
       };
     }
 
-    let parsed;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
+    const parsed = extractJsonObject(rawText);
+    if (!parsed) {
       return {
         available: false,
         reason: "AI_INVALID_OUTPUT",
@@ -313,13 +360,18 @@ const invokeGeminiAnalysis = async ({
       };
     }
 
-    const activeDeptNames = new Set(departments.map((d) => d.name));
-    const suggestedCategory = ALLOWED_CATEGORIES.includes(parsed?.suggestedCategory)
-      ? parsed.suggestedCategory
-      : null;
-    const recommendedDepartment = activeDeptNames.has(parsed?.recommendedDepartment)
-      ? parsed.recommendedDepartment
-      : null;
+    const categoryByLower = new Map(
+      ALLOWED_CATEGORIES.map((c) => [c.toLowerCase(), c])
+    );
+    const deptByLower = new Map(
+      departments.map((d) => [String(d.name || "").trim().toLowerCase(), d.name])
+    );
+
+    const rawSuggestedCat = String(parsed?.suggestedCategory || "").trim().toLowerCase();
+    const rawRecommendedDept = String(parsed?.recommendedDepartment || "").trim().toLowerCase();
+
+    const suggestedCategory = categoryByLower.get(rawSuggestedCat) || null;
+    const recommendedDepartment = deptByLower.get(rawRecommendedDept) || null;
 
     if (!suggestedCategory || !recommendedDepartment) {
       return {
@@ -373,16 +425,61 @@ const invokeGeminiAnalysis = async ({
     };
   } catch (err) {
     const isTimeout = err.code === "ECONNABORTED" || /timeout/i.test(err.message || "");
+    const status = err.response?.status;
+    const providerMsg = String(err.response?.data?.error?.message || err.message || "");
+
     console.error(
       "AI provider call failed:",
-      isTimeout ? "Request timed out" : err.response?.data?.error?.message || err.message
+      isTimeout ? "Request timed out" : `[HTTP ${status || "NET"}] ${redactSecretsFromLog(providerMsg)}`
     );
+
+    if (isTimeout) {
+      return {
+        available: false,
+        reason: "AI_PROVIDER_TIMEOUT",
+        message: "AI analysis timed out. You can still select category and department manually.",
+      };
+    }
+
+    if (
+      status === 401 ||
+      status === 403 ||
+      /api[_ ]?key|permission[_ ]?denied|unauthorized/i.test(providerMsg)
+    ) {
+      return {
+        available: false,
+        reason: "AI_AUTH_ERROR",
+        message:
+          "Gemini API key is invalid or unauthorized on the backend. Please verify GEMINI_API_KEY and select category manually.",
+      };
+    }
+
+    if (status === 429 || /quota|rate[_ ]?limit|resource[_ ]?exhausted/i.test(providerMsg)) {
+      return {
+        available: false,
+        reason: "AI_RATE_LIMITED",
+        message:
+          "Gemini AI quota or rate limit was exceeded. Please select category and department manually.",
+      };
+    }
+
+    if (
+      status === 404 ||
+      (/model/i.test(providerMsg) && /(not found|unsupported|not supported)/i.test(providerMsg))
+    ) {
+      return {
+        available: false,
+        reason: "AI_MODEL_UNSUPPORTED",
+        message:
+          "Configured Gemini model is unavailable on this API version. Please check GEMINI_MODEL on the backend and select category manually.",
+      };
+    }
+
     return {
       available: false,
-      reason: isTimeout ? "AI_PROVIDER_TIMEOUT" : "AI_PROVIDER_ERROR",
-      message: isTimeout
-        ? "AI analysis timed out. You can still select category and department manually."
-        : "AI analysis service is temporarily unavailable. Please choose category and department manually.",
+      reason: "AI_PROVIDER_ERROR",
+      message:
+        "AI analysis service is temporarily unavailable. Please choose category and department manually.",
     };
   }
 };
