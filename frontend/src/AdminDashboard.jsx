@@ -23,6 +23,9 @@ import {
   KeyRound,
   Bell,
   BarChart3,
+  SlidersHorizontal,
+  AlertTriangle,
+  Clock,
 } from "lucide-react";
 
 import API from "./api/axios";
@@ -68,6 +71,8 @@ const STATUS_BADGE = {
 
 function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
   const [activePage, setActivePage] = useState("Overview");
+  const [authorityTab, setAuthorityTab] = useState("directory");
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const { unreadCount, setUnreadCount } = useUnreadNotifications();
 
@@ -93,6 +98,10 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
 
   // Overview & lookup state
   const [overview, setOverview] = useState(null);
+  const [attentionQueues, setAttentionQueues] = useState({
+    needsReview: [],
+    overdue: [],
+  });
   const [departments, setDepartments] = useState([]);
   const [authoritiesList, setAuthoritiesList] = useState([]);
   const [supervisors, setSupervisors] = useState([]);
@@ -139,10 +148,9 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
 
   const navigation = [
     { label: "Overview", icon: LayoutDashboard },
-    { label: "Complaint Management", icon: FileText },
-    { label: "Invite Authority", icon: UserPlus },
-    { label: "Authority Management", icon: Users },
-    { label: "Department Management", icon: Building2 },
+    { label: "Complaints", icon: FileText },
+    { label: "Authorities", icon: Users },
+    { label: "Departments", icon: Building2 },
     { label: "Reports & Analytics", icon: BarChart3 },
     { label: "Notifications", icon: Bell },
     { label: "Settings", icon: Settings },
@@ -150,8 +158,16 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
 
   const loadOverview = useCallback(async () => {
     try {
-      const res = await API.get("/admin/overview");
-      setOverview(res.data);
+      const [ovRes, reviewRes, overdueRes] = await Promise.all([
+        API.get("/admin/overview"),
+        API.get("/admin/complaints", { params: { status: "Submitted", limit: 5, sortBy: "newest" } }),
+        API.get("/admin/complaints", { params: { overdue: "true", limit: 5, sortBy: "dueDate" } }),
+      ]);
+      setOverview(ovRes.data);
+      setAttentionQueues({
+        needsReview: reviewRes.data.complaints || [],
+        overdue: overdueRes.data.complaints || [],
+      });
     } catch {
       // Handled silently on background preload
     }
@@ -233,15 +249,31 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
 
   useEffect(() => {
     const t = setTimeout(() => {
-      if (activePage === "Complaint Management") loadComplaints();
-      if (activePage === "Invite Authority") loadInvites();
+      if (activePage === "Complaints") loadComplaints();
+      if (activePage === "Authorities") loadInvites();
       if (activePage === "Overview") loadOverview();
     }, 0);
     return () => clearTimeout(t);
   }, [activePage]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const selectPage = (page) => {
-    setActivePage(page);
+  const normalizePageName = (page) => {
+    const map = {
+      "Complaint Management": "Complaints",
+      "Authority Management": "Authorities",
+      "Invite Authority": "Authorities",
+      "Department Management": "Departments",
+    };
+    return map[page] || page || "Overview";
+  };
+
+  const selectPage = (page, subTab) => {
+    const target = normalizePageName(page);
+    if (page === "Invite Authority") {
+      setAuthorityTab("invite");
+    } else if (subTab && target === "Authorities") {
+      setAuthorityTab(subTab);
+    }
+    setActivePage(target);
     setSidebarOpen(false);
     setError("");
     setSuccess("");
@@ -414,24 +446,41 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
               <h2>Welcome, {user?.name || "Administrator"}!</h2>
 
               <p>
-                Manage complaints, civic departments, and authority access across
-                the NagrikX grievance management platform.
+                Monitor what is happening across NagrikX, review pending citizen grievances,
+                and address overdue SLA escalations.
               </p>
 
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                 <button
                   className="admin-primary-btn"
-                  onClick={() => selectPage("Complaint Management")}
+                  onClick={() => {
+                    const next = { ...complaintFilters, status: "Submitted", overdue: false, page: 1 };
+                    setComplaintFilters(next);
+                    selectPage("Complaints");
+                    loadComplaints(next);
+                  }}
                 >
                   <FileText size={17} />
-                  Manage Complaints
+                  Review Pending ({stats.pendingComplaints ?? 0})
                 </button>
                 <button
                   className="admin-secondary-btn"
-                  onClick={() => selectPage("Invite Authority")}
+                  onClick={() => {
+                    const next = { ...complaintFilters, status: "All", overdue: true, page: 1 };
+                    setComplaintFilters(next);
+                    selectPage("Complaints");
+                    loadComplaints(next);
+                  }}
+                >
+                  <AlertTriangle size={17} />
+                  View Overdue ({stats.overdueComplaints ?? 0})
+                </button>
+                <button
+                  className="admin-secondary-btn"
+                  onClick={() => selectPage("Authorities", "invite")}
                 >
                   <UserPlus size={17} />
-                  Invite an Authority
+                  Invite Officer
                 </button>
               </div>
             </div>
@@ -443,94 +492,200 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
 
           <section className="admin-kpi-grid">
             <div className="admin-kpi-card">
-              <span>Registered Citizens</span>
-              <strong>{stats.totalCitizens ?? 0}</strong>
-              <small>Active citizen accounts</small>
-            </div>
-            <div className="admin-kpi-card">
-              <span>Authorities</span>
-              <strong>{stats.totalAuthorities ?? 0}</strong>
-              <small>
-                {stats.activeAuthorities ?? 0} active · {stats.pendingInvitesCount ?? 0} pending invites
-              </small>
-            </div>
-            <div className="admin-kpi-card">
-              <span>Total Complaints</span>
-              <strong>{stats.totalComplaints ?? 0}</strong>
-              <small>{stats.totalDepartments ?? 0} active departments</small>
-            </div>
-            <div className="admin-kpi-card">
-              <span>Pending / Verification</span>
+              <span>Needs Your Review</span>
               <strong>{(stats.pendingComplaints ?? 0) + (stats.underVerificationComplaints ?? 0)}</strong>
               <small>
-                {stats.pendingComplaints ?? 0} pending · {stats.underVerificationComplaints ?? 0} verifying
+                {stats.pendingComplaints ?? 0} newly submitted · {stats.underVerificationComplaints ?? 0} verifying
               </small>
             </div>
             <div className="admin-kpi-card">
-              <span>Assigned / In Progress</span>
+              <span>Active Officer Work</span>
               <strong>{(stats.assignedComplaints ?? 0) + (stats.inProgressComplaints ?? 0)}</strong>
               <small>
-                {stats.assignedComplaints ?? 0} assigned · {stats.inProgressComplaints ?? 0} active
+                {stats.assignedComplaints ?? 0} assigned · {stats.inProgressComplaints ?? 0} in progress
               </small>
             </div>
             <div className="admin-kpi-card">
-              <span>Resolved</span>
-              <strong>{stats.resolvedComplaints ?? 0}</strong>
-              <small>{stats.rejectedComplaints ?? 0} rejected</small>
-            </div>
-            <div className="admin-kpi-card">
-              <span>Escalated & Overdue</span>
+              <span>Overdue &amp; Escalated</span>
               <strong style={{ color: (stats.escalatedComplaints ?? 0) + (stats.overdueComplaints ?? 0) > 0 ? "#b93333" : "inherit" }}>
                 {(stats.escalatedComplaints ?? 0) + (stats.overdueComplaints ?? 0)}
               </strong>
               <small>
-                {stats.escalatedComplaints ?? 0} escalated · {stats.overdueComplaints ?? 0} overdue
+                {stats.overdueComplaints ?? 0} past SLA due date · {stats.escalatedComplaints ?? 0} escalated
+              </small>
+            </div>
+            <div className="admin-kpi-card">
+              <span>Resolved Grievances</span>
+              <strong>{stats.resolvedComplaints ?? 0}</strong>
+              <small>Out of {stats.totalComplaints ?? 0} total complaints</small>
+            </div>
+            <div className="admin-kpi-card">
+              <span>Authorities &amp; Citizens</span>
+              <strong>{stats.activeAuthorities ?? 0} / {stats.totalCitizens ?? 0}</strong>
+              <small>
+                {stats.pendingInvitesCount ?? 0} pending invites · {stats.totalDepartments ?? 0} depts
               </small>
             </div>
           </section>
 
-          <div className="admin-section-heading">
-            <div>
-              <h3>Quick Administrative Actions</h3>
-              <p>Navigate directly to core platform governance workspaces.</p>
-            </div>
+          <div className="admin-grid-2">
+            <section className="admin-page-card">
+              <div className="admin-section-heading" style={{ marginBottom: 14 }}>
+                <div>
+                  <h3>Requires Your Review</h3>
+                  <p>Newly submitted grievances waiting to be verified and routed.</p>
+                </div>
+                <button
+                  className="admin-secondary-btn admin-btn-sm"
+                  onClick={() => {
+                    const next = { ...complaintFilters, status: "Submitted", overdue: false, page: 1 };
+                    setComplaintFilters(next);
+                    selectPage("Complaints");
+                    loadComplaints(next);
+                  }}
+                >
+                  Open Queue
+                </button>
+              </div>
+              {attentionQueues.needsReview.length === 0 ? (
+                <p style={{ fontSize: 13, color: "#5e5673", margin: 0 }}>
+                  All newly submitted complaints have been reviewed.
+                </p>
+              ) : (
+                <div className="admin-table-wrap">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th>ID</th>
+                        <th>Complaint</th>
+                        <th>Department</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {attentionQueues.needsReview.map((c) => (
+                        <tr key={c._id}>
+                          <td><strong>{c.complaintId}</strong></td>
+                          <td>
+                            <div>{c.title}</div>
+                            <small style={{ color: "#6f6785" }}>{c.category}</small>
+                          </td>
+                          <td>{c.assignedDepartment}</td>
+                          <td>
+                            <button
+                              className="admin-primary-btn admin-btn-sm"
+                              onClick={() => openComplaintDetail(c._id)}
+                            >
+                              Review
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            <section className="admin-page-card">
+              <div className="admin-section-heading" style={{ marginBottom: 14 }}>
+                <div>
+                  <h3>Overdue &amp; SLA Watchlist</h3>
+                  <p>Unresolved complaints that have crossed their target SLA deadline.</p>
+                </div>
+                <button
+                  className="admin-secondary-btn admin-btn-sm"
+                  onClick={() => {
+                    const next = { ...complaintFilters, status: "All", overdue: true, page: 1 };
+                    setComplaintFilters(next);
+                    selectPage("Complaints");
+                    loadComplaints(next);
+                  }}
+                >
+                  View All Overdue
+                </button>
+              </div>
+              {attentionQueues.overdue.length === 0 ? (
+                <p style={{ fontSize: 13, color: "#5e5673", margin: 0 }}>
+                  No overdue SLA complaints at this moment.
+                </p>
+              ) : (
+                <div className="admin-table-wrap">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th>ID</th>
+                        <th>Issue &amp; Officer</th>
+                        <th>Due Date</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {attentionQueues.overdue.map((c) => (
+                        <tr key={c._id}>
+                          <td><strong>{c.complaintId}</strong></td>
+                          <td>
+                            <div>{c.title}</div>
+                            <small style={{ color: "#6f6785" }}>
+                              {c.assignedOfficer?.name || "Unassigned"} · {c.status}
+                            </small>
+                          </td>
+                          <td style={{ color: "#b93333", fontWeight: 700 }}>
+                            <Clock size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                            {formatDate(c.dueDate)}
+                          </td>
+                          <td>
+                            <button
+                              className="admin-secondary-btn admin-btn-sm"
+                              onClick={() => openComplaintDetail(c._id)}
+                            >
+                              Manage
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
           </div>
 
           <div className="admin-action-grid admin-action-grid-4">
             <button
               className="admin-action-card"
-              onClick={() => selectPage("Complaint Management")}
+              onClick={() => selectPage("Complaints")}
             >
               <span className="admin-action-icon"><FileText size={22} /></span>
-              <strong>Complaint Management</strong>
-              <p>Verify, reject, assign, prioritize, and escalate grievances.</p>
+              <strong>All Complaints</strong>
+              <p>Search, verify, assign, prioritize, and escalate grievances.</p>
             </button>
 
             <button
               className="admin-action-card"
-              onClick={() => selectPage("Invite Authority")}
-            >
-              <span className="admin-action-icon"><UserPlus size={22} /></span>
-              <strong>Invite Authorities</strong>
-              <p>Send secure single-use invitations to authorized officers.</p>
-            </button>
-
-            <button
-              className="admin-action-card"
-              onClick={() => selectPage("Authority Management")}
+              onClick={() => selectPage("Authorities", "directory")}
             >
               <span className="admin-action-icon"><Users size={22} /></span>
-              <strong>Authority Management</strong>
-              <p>Inspect officer performance, hierarchy, and account status.</p>
+              <strong>Authorities &amp; Invites</strong>
+              <p>Manage officers, reporting hierarchy, and pending onboarding links.</p>
             </button>
 
             <button
               className="admin-action-card"
-              onClick={() => selectPage("Department Management")}
+              onClick={() => selectPage("Departments")}
             >
               <span className="admin-action-icon"><Building2 size={22} /></span>
-              <strong>Department Management</strong>
-              <p>Manage departments, responsibilities, SLAs, and assignments.</p>
+              <strong>Departments &amp; SLAs</strong>
+              <p>Configure civic departments, response SLAs, and officer rosters.</p>
+            </button>
+
+            <button
+              className="admin-action-card"
+              onClick={() => selectPage("Reports & Analytics")}
+            >
+              <span className="admin-action-icon"><BarChart3 size={22} /></span>
+              <strong>Reports &amp; Map</strong>
+              <p>Inspect live trends, map distribution, SLA compliance, and CSVs.</p>
             </button>
           </div>
 
@@ -603,7 +758,7 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
                 </div>
                 <button
                   className="admin-secondary-btn admin-btn-sm"
-                  onClick={() => selectPage("Complaint Management")}
+                  onClick={() => selectPage("Complaints")}
                 >
                   View All
                 </button>
@@ -680,14 +835,14 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
       );
     }
 
-    if (activePage === "Complaint Management") {
+    if (activePage === "Complaints") {
       return (
         <section className="admin-page-card">
           <div className="admin-section-heading">
             <div>
-              <h3>Platform Complaint Management</h3>
+              <h3>Complaints</h3>
               <p>
-                Verify, reject, route, assign, prioritize, and escalate grievances across all departments.
+                Verify, route, assign, prioritize, and monitor grievances across all departments.
               </p>
             </div>
           </div>
@@ -734,19 +889,6 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
 
             <select
               className="admin-select"
-              aria-label="Filter complaints by category"
-              value={complaintFilters.category}
-              onChange={(e) =>
-                setComplaintFilters({ ...complaintFilters, category: e.target.value, page: 1 })
-              }
-            >
-              {CATEGORIES.map((cat) => (
-                <option key={cat} value={cat}>{cat === "All" ? "All Categories" : cat}</option>
-              ))}
-            </select>
-
-            <select
-              className="admin-select"
               aria-label="Filter complaints by department"
               value={complaintFilters.department}
               onChange={(e) =>
@@ -759,88 +901,6 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
               ))}
             </select>
 
-            <input
-              className="admin-input"
-              aria-label="Filter complaints by administrative area"
-              style={{ width: 135 }}
-              placeholder="Area..."
-              value={complaintFilters.administrativeArea}
-              onChange={(e) =>
-                setComplaintFilters({
-                  ...complaintFilters,
-                  administrativeArea: e.target.value,
-                  page: 1,
-                })
-              }
-            />
-
-            <select
-              className="admin-select"
-              aria-label="Filter complaints by assigned authority"
-              value={complaintFilters.assignedOfficer}
-              onChange={(e) =>
-                setComplaintFilters({
-                  ...complaintFilters,
-                  assignedOfficer: e.target.value,
-                  page: 1,
-                })
-              }
-            >
-              <option value="All">All Authorities</option>
-              <option value="unassigned">Unassigned Only</option>
-              {authoritiesList.map((a) => (
-                <option key={a._id} value={a._id}>{a.name}</option>
-              ))}
-            </select>
-
-            <select
-              className="admin-select"
-              aria-label="Filter complaints by priority"
-              value={complaintFilters.priority}
-              onChange={(e) =>
-                setComplaintFilters({ ...complaintFilters, priority: e.target.value, page: 1 })
-              }
-            >
-              <option value="All">All Priorities</option>
-              <option value="Low">Low</option>
-              <option value="Medium">Medium</option>
-              <option value="High">High</option>
-              <option value="Critical">Critical</option>
-            </select>
-
-            <input
-              type="date"
-              className="admin-input"
-              aria-label="Date from"
-              value={complaintFilters.dateFrom}
-              onChange={(e) =>
-                setComplaintFilters({ ...complaintFilters, dateFrom: e.target.value, page: 1 })
-              }
-            />
-            <input
-              type="date"
-              className="admin-input"
-              aria-label="Date to"
-              value={complaintFilters.dateTo}
-              onChange={(e) =>
-                setComplaintFilters({ ...complaintFilters, dateTo: e.target.value, page: 1 })
-              }
-            />
-
-            <select
-              className="admin-select"
-              aria-label="Sort complaints"
-              value={complaintFilters.sortBy}
-              onChange={(e) =>
-                setComplaintFilters({ ...complaintFilters, sortBy: e.target.value, page: 1 })
-              }
-            >
-              <option value="newest">Newest First</option>
-              <option value="oldest">Oldest First</option>
-              <option value="dueDate">Due Date</option>
-              <option value="updated">Recently Updated</option>
-            </select>
-
             <label className="admin-check-chip">
               <input
                 type="checkbox"
@@ -849,16 +909,125 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
                   setComplaintFilters({ ...complaintFilters, overdue: e.target.checked, page: 1 })
                 }
               />
-              Overdue
+              Overdue Only
             </label>
 
             <button
+              type="button"
+              className="admin-secondary-btn admin-btn-sm"
+              onClick={() => setShowMoreFilters((prev) => !prev)}
+            >
+              <SlidersHorizontal size={14} />
+              {showMoreFilters ? "Hide Filters" : "More Filters"}
+            </button>
+
+            <button
+              type="button"
               className="admin-primary-btn admin-btn-sm"
               onClick={() => loadComplaints({ ...complaintFilters, page: 1 })}
             >
               Apply Filters
             </button>
           </div>
+
+          {showMoreFilters && (
+            <div className="admin-more-filters">
+              <select
+                className="admin-select"
+                aria-label="Filter complaints by category"
+                value={complaintFilters.category}
+                onChange={(e) =>
+                  setComplaintFilters({ ...complaintFilters, category: e.target.value, page: 1 })
+                }
+              >
+                {CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>{cat === "All" ? "All Categories" : cat}</option>
+                ))}
+              </select>
+
+              <input
+                className="admin-input"
+                aria-label="Filter complaints by administrative area"
+                style={{ minWidth: 145, flex: "1 1 145px" }}
+                placeholder="Administrative area..."
+                value={complaintFilters.administrativeArea}
+                onChange={(e) =>
+                  setComplaintFilters({
+                    ...complaintFilters,
+                    administrativeArea: e.target.value,
+                    page: 1,
+                  })
+                }
+              />
+
+              <select
+                className="admin-select"
+                aria-label="Filter complaints by assigned authority"
+                value={complaintFilters.assignedOfficer}
+                onChange={(e) =>
+                  setComplaintFilters({
+                    ...complaintFilters,
+                    assignedOfficer: e.target.value,
+                    page: 1,
+                  })
+                }
+              >
+                <option value="All">All Authorities</option>
+                <option value="unassigned">Unassigned Only</option>
+                {authoritiesList.map((a) => (
+                  <option key={a._id} value={a._id}>{a.name}</option>
+                ))}
+              </select>
+
+              <select
+                className="admin-select"
+                aria-label="Filter complaints by priority"
+                value={complaintFilters.priority}
+                onChange={(e) =>
+                  setComplaintFilters({ ...complaintFilters, priority: e.target.value, page: 1 })
+                }
+              >
+                <option value="All">All Priorities</option>
+                <option value="Low">Low</option>
+                <option value="Medium">Medium</option>
+                <option value="High">High</option>
+                <option value="Critical">Critical</option>
+              </select>
+
+              <input
+                type="date"
+                className="admin-input"
+                aria-label="Date from"
+                value={complaintFilters.dateFrom}
+                onChange={(e) =>
+                  setComplaintFilters({ ...complaintFilters, dateFrom: e.target.value, page: 1 })
+                }
+              />
+              <input
+                type="date"
+                className="admin-input"
+                aria-label="Date to"
+                value={complaintFilters.dateTo}
+                onChange={(e) =>
+                  setComplaintFilters({ ...complaintFilters, dateTo: e.target.value, page: 1 })
+                }
+              />
+
+              <select
+                className="admin-select"
+                aria-label="Sort complaints"
+                value={complaintFilters.sortBy}
+                onChange={(e) =>
+                  setComplaintFilters({ ...complaintFilters, sortBy: e.target.value, page: 1 })
+                }
+              >
+                <option value="newest">Newest First</option>
+                <option value="oldest">Oldest First</option>
+                <option value="dueDate">Due Date</option>
+                <option value="updated">Recently Updated</option>
+              </select>
+            </div>
+          )}
 
           {complaintsLoading ? (
             <div className="admin-empty-state"><p>Loading complaints...</p></div>
@@ -963,9 +1132,54 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
       );
     }
 
-    if (activePage === "Invite Authority") {
+    if (activePage === "Authorities") {
       return (
         <>
+          <div className="nx-subtabs" role="tablist" aria-label="Authority management sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authorityTab === "directory"}
+              className={`nx-subtab ${authorityTab === "directory" ? "active" : ""}`}
+              onClick={() => setAuthorityTab("directory")}
+            >
+              <Users size={15} /> Authority Directory ({authoritiesList.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authorityTab === "invite"}
+              className={`nx-subtab ${authorityTab === "invite" ? "active" : ""}`}
+              onClick={() => setAuthorityTab("invite")}
+            >
+              <UserPlus size={15} /> Invite Authority
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authorityTab === "invites"}
+              className={`nx-subtab ${authorityTab === "invites" ? "active" : ""}`}
+              onClick={() => {
+                setAuthorityTab("invites");
+                loadInvites();
+              }}
+            >
+              <Mail size={15} /> Invitation History
+            </button>
+          </div>
+
+          {authorityTab === "directory" && (
+            <AdminAuthoritySection
+              departments={departments}
+              supervisors={supervisors}
+              onInviteClick={() => setAuthorityTab("invite")}
+              onDataChanged={async () => {
+                await Promise.all([loadLookups(), loadOverview()]);
+              }}
+            />
+          )}
+
+          {authorityTab === "invite" && (
           <section className="admin-page-card">
             <div className="admin-section-heading">
               <div>
@@ -1156,8 +1370,10 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
               </div>
             </form>
           </section>
+          )}
 
-          <section className="admin-page-card" style={{ marginTop: 20 }}>
+          {authorityTab === "invites" && (
+          <section className="admin-page-card">
             <div className="admin-section-heading">
               <div>
                 <h3>Authority Invitations Tracker</h3>
@@ -1275,24 +1491,12 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
               </div>
             )}
           </section>
+          )}
         </>
       );
     }
 
-    if (activePage === "Authority Management") {
-      return (
-        <AdminAuthoritySection
-          departments={departments}
-          supervisors={supervisors}
-          onInviteClick={() => selectPage("Invite Authority")}
-          onDataChanged={async () => {
-            await Promise.all([loadLookups(), loadOverview()]);
-          }}
-        />
-      );
-    }
-
-    if (activePage === "Department Management") {
+    if (activePage === "Departments") {
       return (
         <AdminDepartmentSection
           authorities={authoritiesList}
@@ -1320,10 +1524,10 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
           onCountChange={setUnreadCount}
           onNavigateRoute={(route, notif) => {
             if (notif?.complaint) {
-              selectPage("Complaint Management");
+              selectPage("Complaints");
               openComplaintDetail(notif.complaint);
             } else {
-              selectPage(route || "Complaint Management");
+              selectPage(route || "Complaints");
             }
           }}
         />

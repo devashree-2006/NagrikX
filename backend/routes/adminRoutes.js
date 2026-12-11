@@ -13,6 +13,7 @@ const {
   assignAdminComplaint,
   updateAdminComplaintPriority,
   escalateAdminComplaint,
+  recommendAdminComplaintRouting,
   listAdminAuthorities,
   listSupervisors,
   getAdminAuthorityDetail,
@@ -38,6 +39,7 @@ router.patch("/complaints/:id/reject", rejectAdminComplaint);
 router.patch("/complaints/:id/assign", assignAdminComplaint);
 router.patch("/complaints/:id/priority", updateAdminComplaintPriority);
 router.post("/complaints/:id/escalate", escalateAdminComplaint);
+router.post("/complaints/:id/ai-recommend", recommendAdminComplaintRouting);
 
 // Authority Management
 router.get("/authorities/supervisors", listSupervisors);

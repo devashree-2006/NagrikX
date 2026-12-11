@@ -26,6 +26,7 @@ import {
   KeyRound,
   ExternalLink,
   Upload,
+  BrainCircuit,
 } from "lucide-react";
 import API from "./api/axios";
 import "./Dashboard.css";
@@ -38,7 +39,11 @@ import {
 } from "./components/NotificationWidgets";
 import { useUnreadNotifications } from "./hooks/useUnreadNotifications";
 import { useEscapeKey } from "./hooks/useEscapeKey";
-import { formatDate, formatDateTime } from "./utils/complaintFormat";
+import {
+  formatDate,
+  formatDateTime,
+  getCitizenGuidance,
+} from "./utils/complaintFormat";
 
 const navigation = [
   { label: "Overview", icon: LayoutDashboard },
@@ -158,6 +163,11 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
     longitude: null,
   });
   const [selectedFiles, setSelectedFiles] = useState([]);
+  const [activeDepartments, setActiveDepartments] = useState(DEPARTMENT_OPTIONS);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState("");
+  const [aiAnalysisResult, setAiAnalysisResult] = useState(null);
+  const [confirmNotDuplicate, setConfirmNotDuplicate] = useState(false);
   const [submittingComplaint, setSubmittingComplaint] = useState(false);
   const [submitMessage, setSubmitMessage] = useState({ type: "", text: "", complaintId: "" });
 
@@ -242,6 +252,16 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
   useEffect(() => {
     const timer = setTimeout(() => {
       loadOverview();
+      API.get("/complaints/departments/active")
+        .then((res) => {
+          const names = (res.data?.departments || [])
+            .map((d) => d.name)
+            .filter(Boolean);
+          if (names.length > 0) {
+            setActiveDepartments(Array.from(new Set([...names, ...DEPARTMENT_OPTIONS])));
+          }
+        })
+        .catch(() => {});
     }, 0);
     return () => clearTimeout(timer);
   }, [loadOverview]);
@@ -283,6 +303,45 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
       ...prev,
       category: value,
       department: matched ? matched.department : prev.department,
+    }));
+  };
+
+  const handleAnalyzeDraft = async () => {
+    setAiError("");
+    if (formState.description.trim().length < 10) {
+      setAiError("Please describe your issue (at least 10 characters) before analyzing.");
+      return;
+    }
+
+    try {
+      setAiLoading(true);
+      const res = await API.post("/complaints/ai/analyze", {
+        title: formState.title.trim(),
+        description: formState.description.trim(),
+        category: formState.category,
+        location: formState.location.trim(),
+        administrativeArea: formState.administrativeArea.trim(),
+        latitude: formState.latitude,
+        longitude: formState.longitude,
+      });
+      setAiAnalysisResult(res.data);
+      setConfirmNotDuplicate(false);
+    } catch (err) {
+      setAiError(
+        err.response?.data?.message || "Unable to analyze complaint draft right now."
+      );
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const applyAiSuggestions = () => {
+    const ai = aiAnalysisResult?.ai;
+    if (!ai?.available) return;
+    setFormState((prev) => ({
+      ...prev,
+      category: ai.suggestedCategory || prev.category,
+      department: ai.recommendedDepartment || prev.department,
     }));
   };
 
@@ -345,6 +404,25 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
         payload.append("latitude", String(formState.latitude));
         payload.append("longitude", String(formState.longitude));
       }
+      if (aiAnalysisResult?.ai?.isAiGenerated) {
+        payload.append(
+          "aiAnalysis",
+          JSON.stringify({
+            isAiGenerated: true,
+            provider: aiAnalysisResult.ai.provider,
+            model: aiAnalysisResult.ai.model,
+            suggestedCategory: aiAnalysisResult.ai.suggestedCategory,
+            categoryConfidence: aiAnalysisResult.ai.categoryConfidence,
+            categoryReason: aiAnalysisResult.ai.categoryReason,
+            recommendedDepartment: aiAnalysisResult.ai.recommendedDepartment,
+            departmentConfidence: aiAnalysisResult.ai.departmentConfidence,
+            departmentReason: aiAnalysisResult.ai.departmentReason,
+            duplicateCheckMethod: aiAnalysisResult.duplicateCheck?.detectionMethod || "",
+            duplicateFlaggedCount:
+              aiAnalysisResult.duplicateCheck?.potentialDuplicates?.length || 0,
+          })
+        );
+      }
       selectedFiles.forEach((file) => payload.append("evidence", file));
 
       const res = await API.post("/complaints", payload, {
@@ -369,6 +447,9 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
         longitude: null,
       });
       setSelectedFiles([]);
+      setAiAnalysisResult(null);
+      setAiError("");
+      setConfirmNotDuplicate(false);
       await loadOverview();
     } catch (err) {
       setSubmitMessage({
@@ -606,6 +687,53 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
               );
             })}
           </section>
+
+          {recentComplaints.some((c) => getCitizenGuidance(c).actionRequired) && (
+            <section className="nx-next-steps-card" style={{ marginTop: 22 }}>
+              <strong style={{ fontSize: 13.5, color: "#2B1E68" }}>
+                Action Needed on Your Complaints
+              </strong>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
+                {recentComplaints
+                  .filter((c) => getCitizenGuidance(c).actionRequired)
+                  .map((c) => {
+                    const g = getCitizenGuidance(c);
+                    return (
+                      <div
+                        key={c._id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          flexWrap: "wrap",
+                          background: "#FFFFFF",
+                          padding: "10px 13px",
+                          borderRadius: 10,
+                          border: "1px solid #E3E1F5",
+                        }}
+                      >
+                        <div>
+                          <strong style={{ fontSize: 13 }}>
+                            {c.complaintId} · {c.title}
+                          </strong>
+                          <div style={{ fontSize: 12, color: "#5B5374", marginTop: 2 }}>
+                            {g.nextStep}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="dash-primary-btn"
+                          onClick={() => openComplaintDetail(c._id)}
+                        >
+                          {g.actionLabel || "Review"}
+                        </button>
+                      </div>
+                    );
+                  })}
+              </div>
+            </section>
+          )}
 
           <div className="dash-section-heading recent-heading">
             <div>
@@ -878,29 +1006,25 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
     }
 
     if (activePage === "Submit Complaint") {
+      const potentialDuplicates =
+        aiAnalysisResult?.duplicateCheck?.potentialDuplicates || [];
+      const needsDuplicateConfirm =
+        potentialDuplicates.length > 0 && !confirmNotDuplicate;
+
       return (
         <section className="page-card">
           <div className="dash-section-heading">
             <div>
               <h3>Submit a Complaint</h3>
-              <p>Provide accurate issue details, location, and optional supporting evidence.</p>
-            </div>
-            <span className="form-step-label">NEW SUBMISSION</span>
-          </div>
-
-          <div className="form-notice">
-            <Sparkles size={18} />
-            <div>
-              <strong>Guided Civic Routing</strong>
               <p>
-                Selecting a category automatically maps the relevant civic department, and
-                your complaint receives a unique tracking ID upon submission.
+                Follow the guided steps below: describe the issue, run optional AI analysis & duplicate check, set location, attach evidence, and submit.
               </p>
             </div>
+            <span className="form-step-label">GUIDED FILING</span>
           </div>
 
           {submitMessage.text && (
-            <div className={`citizen-alert ${submitMessage.type}`}>
+            <div className={`citizen-alert ${submitMessage.type}`} role="status">
               {submitMessage.type === "success" ? (
                 <CheckCircle2 size={17} />
               ) : (
@@ -933,20 +1057,178 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
 
           <form className="complaint-form" onSubmit={handleSubmitComplaint}>
             <div className="form-field">
-              <label htmlFor="complaint-title">Complaint title</label>
+              <label htmlFor="complaint-title">1. Complaint title</label>
               <input
                 id="complaint-title"
                 value={formState.title}
                 onChange={(e) => setFormState({ ...formState, title: e.target.value })}
-                placeholder="Briefly describe your issue (e.g. Severe pothole near bus stop)"
+                placeholder="Briefly summarize the civic issue (e.g. Severe pothole near school gate)"
                 maxLength={120}
                 required
               />
             </div>
 
+            <div className="form-field">
+              <label htmlFor="description">Detailed description</label>
+              <textarea
+                id="description"
+                rows="4"
+                value={formState.description}
+                onChange={(e) => setFormState({ ...formState, description: e.target.value })}
+                placeholder="Explain what is wrong, how long it has persisted, and nearby landmarks..."
+                maxLength={3000}
+                required
+              />
+            </div>
+
+            <div className="ai-assist-panel">
+              <div className="ai-assist-head">
+                <div className="ai-assist-title">
+                  <BrainCircuit size={18} />
+                  <span>AI Category, Department & Similar-Issue Check</span>
+                </div>
+                <button
+                  type="button"
+                  className="dash-secondary-btn"
+                  onClick={handleAnalyzeDraft}
+                  disabled={aiLoading}
+                >
+                  <Sparkles size={14} style={{ marginRight: 5 }} />
+                  {aiLoading ? "Analyzing..." : "Analyze Description & Check Duplicates"}
+                </button>
+              </div>
+
+              <small style={{ color: "#5B5374", fontSize: 12 }}>
+                Optional helper: suggests a matching category and active department from your description, and checks recent complaints nearby so you can avoid accidental duplicates. Personal contact details are never sent to AI.
+              </small>
+
+              {aiError && (
+                <div className="citizen-alert error" role="alert" style={{ marginBottom: 0 }}>
+                  <AlertCircle size={16} /> {aiError}
+                </div>
+              )}
+
+              {aiAnalysisResult && (
+                <>
+                  {aiAnalysisResult.ai?.available ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                        <span className="ai-badge-chip">
+                          <Sparkles size={12} /> AI Recommendation ({aiAnalysisResult.ai.provider}) — Editable
+                        </span>
+                        <button
+                          type="button"
+                          className="dash-primary-btn"
+                          style={{ minHeight: 34, padding: "0 13px", fontSize: 12 }}
+                          onClick={applyAiSuggestions}
+                        >
+                          Apply AI Suggestions
+                        </button>
+                      </div>
+
+                      <div className="ai-result-grid">
+                        <div className="ai-result-card">
+                          <small>
+                            Suggested Category (
+                            {Math.round((aiAnalysisResult.ai.categoryConfidence || 0) * 100)}% confidence)
+                          </small>
+                          <strong>{aiAnalysisResult.ai.suggestedCategory}</strong>
+                          <p>{aiAnalysisResult.ai.categoryReason}</p>
+                        </div>
+                        <div className="ai-result-card">
+                          <small>
+                            Recommended Department (
+                            {Math.round((aiAnalysisResult.ai.departmentConfidence || 0) * 100)}% confidence)
+                          </small>
+                          <strong>{aiAnalysisResult.ai.recommendedDepartment}</strong>
+                          <p>{aiAnalysisResult.ai.departmentReason}</p>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        padding: "10px 13px",
+                        borderRadius: 10,
+                        background: "#FFFFFF",
+                        border: "1px solid #E3E1F5",
+                        fontSize: 12.5,
+                        color: "#5B5374",
+                      }}
+                    >
+                      <span className="ai-badge-chip warn" style={{ marginRight: 8 }}>
+                        AI Unavailable
+                      </span>
+                      {aiAnalysisResult.ai?.message ||
+                        "Automated AI categorization is unavailable. Please select category and department manually."}
+                    </div>
+                  )}
+
+                  {potentialDuplicates.length > 0 ? (
+                    <div className="ai-dup-box">
+                      <strong style={{ fontSize: 13, color: "#804700" }}>
+                        Similar Recent Complaints Found ({potentialDuplicates.length})
+                      </strong>
+                      <p style={{ fontSize: 12, color: "#6E4B1F", margin: "4px 0 0" }}>
+                        {aiAnalysisResult.duplicateCheck?.limitationsNote}
+                      </p>
+                      {potentialDuplicates.map((dup) => (
+                        <div className="ai-dup-item" key={dup.complaintId}>
+                          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                            <strong>
+                              {dup.complaintId} · {dup.title}
+                            </strong>
+                            <span style={{ color: "#5C49E6", fontWeight: 700 }}>
+                              {dup.status} · {Math.round(dup.similarityScore * 100)}% match
+                            </span>
+                          </div>
+                          <div style={{ color: "#5B5374", marginTop: 3 }}>
+                            {dup.assignedDepartment} · {dup.area}
+                            {dup.distanceKm !== null ? ` · ~${dup.distanceKm} km away` : ""} — {dup.explanation}
+                          </div>
+                        </div>
+                      ))}
+
+                      <label
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          marginTop: 10,
+                          fontSize: 12.5,
+                          fontWeight: 700,
+                          color: "#5C3A0B",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={confirmNotDuplicate}
+                          onChange={(e) => setConfirmNotDuplicate(e.target.checked)}
+                        />
+                        I reviewed these existing complaints and confirm this is a separate issue.
+                      </label>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 12, color: "#1B7F52", fontWeight: 600 }}>
+                      No closely matching open complaints detected in this area ({aiAnalysisResult.duplicateCheck?.checkedCandidateCount || 0} recent records compared).
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
             <div className="form-row">
               <div className="form-field">
-                <label htmlFor="category">Complaint category</label>
+                <label htmlFor="category">
+                  2. Complaint category
+                  {aiAnalysisResult?.ai?.available &&
+                    formState.category === aiAnalysisResult.ai.suggestedCategory && (
+                      <span className="ai-badge-chip" style={{ marginLeft: 8 }}>
+                        Suggested by AI
+                      </span>
+                    )}
+                </label>
                 <select
                   id="category"
                   value={formState.category}
@@ -965,7 +1247,15 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
               </div>
 
               <div className="form-field">
-                <label htmlFor="department">Relevant department</label>
+                <label htmlFor="department">
+                  Relevant department
+                  {aiAnalysisResult?.ai?.available &&
+                    formState.department === aiAnalysisResult.ai.recommendedDepartment && (
+                      <span className="ai-badge-chip" style={{ marginLeft: 8 }}>
+                        Recommended by AI
+                      </span>
+                    )}
+                </label>
                 <select
                   id="department"
                   value={formState.department}
@@ -975,7 +1265,7 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
                   <option value="" disabled>
                     Select a department
                   </option>
-                  {DEPARTMENT_OPTIONS.map((dept) => (
+                  {activeDepartments.map((dept) => (
                     <option key={dept} value={dept}>
                       {dept}
                     </option>
@@ -986,7 +1276,7 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
 
             <div className="form-row">
               <div className="form-field">
-                <label htmlFor="location">Address / exact location</label>
+                <label htmlFor="location">3. Address / exact location</label>
                 <input
                   id="location"
                   value={formState.location}
@@ -1020,21 +1310,8 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
             />
 
             <div className="form-field">
-              <label htmlFor="description">Detailed description</label>
-              <textarea
-                id="description"
-                rows="5"
-                value={formState.description}
-                onChange={(e) => setFormState({ ...formState, description: e.target.value })}
-                placeholder="Explain the issue, duration, and impact in detail..."
-                maxLength={3000}
-                required
-              />
-            </div>
-
-            <div className="form-field">
               <label htmlFor="attachment">
-                Supporting photographs or PDF documents (optional, up to 5 files, max 5 MB each)
+                4. Supporting photographs or PDF documents (optional, up to 5 files, max 5 MB each)
               </label>
               <input
                 id="attachment"
@@ -1080,9 +1357,9 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
               <button
                 type="submit"
                 className="dash-primary-btn"
-                disabled={submittingComplaint}
+                disabled={submittingComplaint || needsDuplicateConfirm}
               >
-                {submittingComplaint ? "Submitting Complaint..." : "Submit Complaint"}
+                {submittingComplaint ? "Submitting Complaint..." : "5. Submit Complaint"}
                 <ArrowRight size={16} />
               </button>
             </div>
@@ -1455,6 +1732,27 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
                     Priority: {detailComplaint.priority || "Medium"}
                   </span>
                 </div>
+
+                {(() => {
+                  const guide = getCitizenGuidance(detailComplaint);
+                  return (
+                    <div className="nx-next-steps-card">
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <strong style={{ fontSize: 13, color: "#2B1E68" }}>
+                          {guide.summary}
+                        </strong>
+                        {guide.actionRequired && (
+                          <span className="ai-badge-chip warn">
+                            Action Needed: {guide.actionLabel}
+                          </span>
+                        )}
+                      </div>
+                      <small style={{ fontSize: 12.5, color: "#5B5374", lineHeight: 1.55 }}>
+                        <strong>What happens next:</strong> {guide.nextStep}
+                      </small>
+                    </div>
+                  );
+                })()}
 
                 <div className="c-detail-grid">
                   <div>

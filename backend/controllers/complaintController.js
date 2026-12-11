@@ -12,6 +12,11 @@ const {
   notifyUsers,
   findJurisdictionSeniorOfficers,
 } = require("../utils/notificationService");
+const {
+  ALLOWED_CATEGORIES,
+  analyzeComplaintSubmission,
+} = require("../utils/aiService");
+const { ensureDefaultDepartments } = require("../utils/departmentDefaults");
 const { isValidObjectId, asCleanString, parsePagination } = require("../utils/requestSanitizers");
 
 const departmentMapping = {
@@ -53,6 +58,7 @@ const createComplaint = async (req, res) => {
       administrativeArea,
       latitude,
       longitude,
+      aiAnalysis,
     } = req.body || {};
 
     const cleanTitle = asCleanString(title);
@@ -156,6 +162,47 @@ const createComplaint = async (req, res) => {
     }).select("slaHours");
     const slaHours = deptDocForSla?.slaHours || 72;
 
+    let parsedAiMetadata = undefined;
+    if (aiAnalysis) {
+      let aiObj = aiAnalysis;
+      if (typeof aiAnalysis === "string") {
+        try {
+          aiObj = JSON.parse(aiAnalysis);
+        } catch {
+          aiObj = null;
+        }
+      }
+      if (aiObj && typeof aiObj === "object" && aiObj.isAiGenerated === true) {
+        const sCat = asCleanString(aiObj.suggestedCategory);
+        const sDept = asCleanString(aiObj.recommendedDepartment);
+        const cConf = Number(aiObj.categoryConfidence);
+        const dConf = Number(aiObj.departmentConfidence);
+        parsedAiMetadata = {
+          aiAnalyzed: true,
+          provider: asCleanString(aiObj.provider).slice(0, 40),
+          model: asCleanString(aiObj.model).slice(0, 60),
+          suggestedCategory: ALLOWED_CATEGORIES.includes(sCat) ? sCat : "",
+          categoryConfidence: Number.isFinite(cConf)
+            ? Math.max(0, Math.min(1, cConf))
+            : null,
+          categoryReason: asCleanString(aiObj.categoryReason).slice(0, 300),
+          recommendedDepartment: sDept.slice(0, 120),
+          departmentConfidence: Number.isFinite(dConf)
+            ? Math.max(0, Math.min(1, dConf))
+            : null,
+          departmentReason: asCleanString(aiObj.departmentReason).slice(0, 300),
+          citizenOverrodeCategory: Boolean(sCat && sCat !== cleanCategory),
+          citizenOverrodeDepartment: Boolean(sDept && sDept !== resolvedDepartment),
+          duplicateCheckMethod: asCleanString(aiObj.duplicateCheckMethod).slice(0, 60),
+          duplicateFlaggedCount: Math.max(
+            0,
+            parseInt(aiObj.duplicateFlaggedCount, 10) || 0
+          ),
+          analyzedAt: new Date(),
+        };
+      }
+    }
+
     const complaint = new Complaint({
       citizen: req.user._id,
       title: cleanTitle,
@@ -172,6 +219,7 @@ const createComplaint = async (req, res) => {
       assignedDepartment: resolvedDepartment,
       dueDate: new Date(Date.now() + slaHours * 60 * 60 * 1000),
       status: "Submitted",
+      ...(parsedAiMetadata ? { aiMetadata: parsedAiMetadata } : {}),
       timeline: [
         {
           action: "Complaint Submitted",
@@ -855,6 +903,94 @@ const trackPublicComplaint = async (req, res) => {
   }
 };
 
+// Analyze a grievance draft for AI categorization, active department routing, and duplicate detection
+const analyzeComplaintDraft = async (req, res) => {
+  try {
+    const {
+      title,
+      description,
+      category,
+      location,
+      administrativeArea,
+      latitude,
+      longitude,
+      excludeComplaintId,
+    } = req.body || {};
+
+    const cleanDescription = asCleanString(description);
+    const cleanTitle = asCleanString(title);
+
+    if (cleanDescription.length < 10) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enter at least 10 characters in the description for analysis.",
+      });
+    }
+
+    if (cleanDescription.length > 3000 || cleanTitle.length > 120) {
+      return res.status(400).json({
+        success: false,
+        message: "Title or description exceeds the allowed length.",
+      });
+    }
+
+    const parsedLat =
+      latitude === undefined || latitude === null || latitude === ""
+        ? null
+        : Number(latitude);
+    const parsedLng =
+      longitude === undefined || longitude === null || longitude === ""
+        ? null
+        : Number(longitude);
+
+    const analysis = await analyzeComplaintSubmission({
+      title: cleanTitle,
+      description: cleanDescription,
+      category: asCleanString(category),
+      location: asCleanString(location).slice(0, 300),
+      administrativeArea: asCleanString(administrativeArea).slice(0, 150),
+      latitude: Number.isFinite(parsedLat) ? parsedLat : null,
+      longitude: Number.isFinite(parsedLng) ? parsedLng : null,
+      excludeComplaintId: isValidObjectId(excludeComplaintId)
+        ? excludeComplaintId
+        : null,
+    });
+
+    return res.status(200).json({
+      success: true,
+      ...analysis,
+    });
+  } catch (error) {
+    console.error("Complaint AI analysis error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to analyze complaint draft right now.",
+    });
+  }
+};
+
+// Return active civic departments for citizen complaint filing dropdowns
+const getActiveDepartmentsForCitizen = async (req, res) => {
+  try {
+    await ensureDefaultDepartments();
+    const departments = await Department.find({ isActive: true })
+      .select("name code description responsibilities mappedCategories slaHours")
+      .sort({ name: 1 })
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      departments,
+    });
+  } catch (error) {
+    console.error("Get active departments error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to fetch active departments.",
+    });
+  }
+};
+
 module.exports = {
   createComplaint,
   getCitizenOverview,
@@ -865,4 +1001,6 @@ module.exports = {
   submitCitizenFeedback,
   reopenComplaint,
   trackPublicComplaint,
+  analyzeComplaintDraft,
+  getActiveDepartmentsForCitizen,
 };

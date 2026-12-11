@@ -11,6 +11,8 @@ const {
   submitCitizenFeedback,
   reopenComplaint,
   trackPublicComplaint,
+  analyzeComplaintDraft,
+  getActiveDepartmentsForCitizen,
 } = require("../controllers/complaintController");
 
 const protect = require("../middleware/authMiddleware");
@@ -25,6 +27,16 @@ router.use(protect);
 
 // Protected evidence access (enforces complaint scope across citizen owner & authorized officers/admin)
 router.get("/:id/evidence/:filename", getComplaintEvidence);
+
+// Active civic departments lookup for filing & triage
+router.get("/departments/active", getActiveDepartmentsForCitizen);
+
+// AI complaint analysis & duplicate check (available to citizens and review roles)
+router.post(
+  "/ai/analyze",
+  requireRole("citizen", "admin", "senior_officer", "district_authority"),
+  analyzeComplaintDraft
+);
 
 // Citizen-scoped complaint routes
 router.use(requireRole("citizen"));

@@ -401,6 +401,43 @@ function SeniorOfficerDashboard({ user, onBack, onLogout, onUserUpdate }) {
                 </div>
               </section>
 
+              {(stats.awaitingReviewCount > 0 || stats.unassignedCount > 0 || stats.overdueCount > 0) && (
+                <section className="ad-action-callout">
+                  <div>
+                    <strong>Supervisor Attention Required</strong>
+                    <p>
+                      {stats.awaitingReviewCount > 0
+                        ? `${stats.awaitingReviewCount} field resolution(s) awaiting approval. `
+                        : ""}
+                      {stats.unassignedCount > 0
+                        ? `${stats.unassignedCount} complaint(s) waiting for officer assignment. `
+                        : ""}
+                      {stats.overdueCount > 0
+                        ? `${stats.overdueCount} complaint(s) past target SLA.`
+                        : ""}
+                    </p>
+                  </div>
+                  <div className="ad-actions-row">
+                    {stats.awaitingReviewCount > 0 && (
+                      <button
+                        className="ad-btn-primary"
+                        onClick={() => setActiveTab("Resolution Reviews")}
+                      >
+                        <ClipboardCheck size={15} /> Approve Resolutions
+                      </button>
+                    )}
+                    {stats.unassignedCount > 0 && (
+                      <button
+                        className="ad-btn-secondary"
+                        onClick={() => setActiveTab("Jurisdiction Queue")}
+                      >
+                        <FolderKanban size={15} /> Assign Officers
+                      </button>
+                    )}
+                  </div>
+                </section>
+              )}
+
               <div className="ad-grid-2">
                 <section className="ad-card">
                   <div className="ad-card-header">

@@ -426,6 +426,28 @@ function FieldOfficerDashboard({ user, onBack, onLogout, onUserUpdate }) {
                 </div>
               </section>
 
+              {(stats.pendingAcceptance > 0 || stats.overdue > 0) && (
+                <section className="ad-action-callout">
+                  <div>
+                    <strong>Action Needed Next</strong>
+                    <p>
+                      {stats.pendingAcceptance > 0
+                        ? `${stats.pendingAcceptance} assigned complaint(s) are waiting for your acknowledgement. `
+                        : ""}
+                      {stats.overdue > 0
+                        ? `${stats.overdue} task(s) are past their SLA due date and need urgent updates.`
+                        : ""}
+                    </p>
+                  </div>
+                  <button
+                    className="ad-btn-primary"
+                    onClick={() => setActiveTab("My Assignments")}
+                  >
+                    <PlayCircle size={15} /> Review My Queue
+                  </button>
+                </section>
+              )}
+
               {overview?.supervisor && (
                 <section className="ad-card" style={{ padding: "16px 22px" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>

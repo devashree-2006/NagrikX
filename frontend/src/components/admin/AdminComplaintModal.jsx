@@ -10,11 +10,25 @@ import {
   ExternalLink,
   AlertCircle,
   Star,
+  Sparkles,
+  AlertTriangle,
+  Loader2,
 } from "lucide-react";
 import API from "../../api/axios";
 import { EvidenceGallery } from "../EvidenceViewer";
 import { useEscapeKey } from "../../hooks/useEscapeKey";
 import { formatDate, formatDateTime, isComplaintOverdue } from "../../utils/complaintFormat";
+
+const CATEGORY_OPTIONS = [
+  "Roads and Infrastructure",
+  "Water Supply",
+  "Electricity",
+  "Streetlights",
+  "Sanitation and Waste",
+  "Drainage",
+  "Public Safety",
+  "Other",
+];
 
 const STATUS_BADGE = {
   Submitted: "ab-submitted",
@@ -41,6 +55,7 @@ function AdminComplaintModal({
   const [actionPanel, setActionPanel] = useState("");
   const [verifyForm, setVerifyForm] = useState({
     priority: complaint?.priority || "Medium",
+    category: complaint?.category || "",
     department: complaint?.assignedDepartment || "",
     remarks: "",
   });
@@ -60,6 +75,9 @@ function AdminComplaintModal({
 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState({ type: "", text: "" });
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState("");
+  const [aiReport, setAiReport] = useState(null);
 
   useEscapeKey(Boolean(complaint), onClose);
 
@@ -71,6 +89,45 @@ function AdminComplaintModal({
   );
   const activeAuthorities = authorities.filter((a) => a.accountStatus === "active");
   const activeDepts = departments.filter((d) => d.isActive);
+
+  const runAiRecommendation = async () => {
+    setAiError("");
+    try {
+      setAiBusy(true);
+      const res = await API.post(`/admin/complaints/${complaint._id}/ai-recommend`);
+      setAiReport(res.data);
+      if (onUpdated && res.data.complaint) {
+        await onUpdated(res.data.complaint);
+      }
+    } catch (err) {
+      setAiError(err.response?.data?.message || "Unable to run routing and duplicate check.");
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const applyAiSuggestions = () => {
+    const ai = aiReport?.ai;
+    if (!ai?.available) return;
+    if (ai.recommendedDepartment) {
+      setVerifyForm((prev) => ({
+        ...prev,
+        department: ai.recommendedDepartment,
+        category: ai.suggestedCategory || prev.category,
+      }));
+      setAssignForm((prev) => ({
+        ...prev,
+        department: ai.recommendedDepartment,
+      }));
+    } else if (ai.suggestedCategory) {
+      setVerifyForm((prev) => ({ ...prev, category: ai.suggestedCategory }));
+    }
+    setActionPanel(canVerify ? "verify" : "assign");
+    setNotice({
+      type: "success",
+      text: "AI suggestions pre-filled below. Review and confirm to apply changes.",
+    });
+  };
 
   const runAction = async (fn) => {
     setNotice({ type: "", text: "" });
@@ -173,10 +230,165 @@ function AdminComplaintModal({
 
           <div>
             <strong style={{ display: "block", fontSize: 12, marginBottom: 5 }}>Description</strong>
-            <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.65, color: "#4a4359" }}>
+            <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.65, color: "#4a4359" }}>
               {complaint.description}
             </p>
           </div>
+
+          {complaint.aiMetadata?.aiAnalyzed && (
+            <div className="ai-assist-panel">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <strong style={{ fontSize: 12.5, display: "flex", alignItems: "center", gap: 6, color: "#3d2c8d" }}>
+                  <Sparkles size={14} /> Recorded AI Triage Audit
+                </strong>
+                <span className="ai-badge-chip">
+                  {complaint.aiMetadata.provider || "AI"} · {complaint.aiMetadata.model || "Verified"}
+                </span>
+              </div>
+              <div className="ai-result-grid" style={{ marginTop: 8 }}>
+                <div className="ai-result-item">
+                  <small>AI Suggested Category</small>
+                  <strong>
+                    {complaint.aiMetadata.suggestedCategory || "—"}{" "}
+                    {typeof complaint.aiMetadata.categoryConfidence === "number"
+                      ? `(${Math.round(complaint.aiMetadata.categoryConfidence * 100)}%)`
+                      : ""}
+                  </strong>
+                  <span>
+                    Human Confirmed: {complaint.category}
+                    {complaint.aiMetadata.citizenOverrodeCategory ? " (Overridden)" : ""}
+                  </span>
+                </div>
+                <div className="ai-result-item">
+                  <small>AI Recommended Department</small>
+                  <strong>
+                    {complaint.aiMetadata.recommendedDepartment || "—"}{" "}
+                    {typeof complaint.aiMetadata.departmentConfidence === "number"
+                      ? `(${Math.round(complaint.aiMetadata.departmentConfidence * 100)}%)`
+                      : ""}
+                  </strong>
+                  <span>
+                    Current Dept: {complaint.assignedDepartment}
+                    {complaint.aiMetadata.citizenOverrodeDepartment ? " (Overridden)" : ""}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {!isClosed && (
+            <div className="ai-assist-panel">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <div>
+                  <strong style={{ fontSize: 13, display: "flex", alignItems: "center", gap: 6, color: "#3d2c8d" }}>
+                    <Sparkles size={15} /> AI Routing &amp; Duplicate Assistant
+                  </strong>
+                  <div style={{ fontSize: 12, color: "#5e5673", marginTop: 2 }}>
+                    Check recommended category, active department routing, and nearby similar grievances.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="admin-secondary-btn admin-btn-sm"
+                  onClick={runAiRecommendation}
+                  disabled={aiBusy}
+                >
+                  {aiBusy ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
+                  {aiBusy ? "Analyzing..." : "Run Routing & Duplicate Check"}
+                </button>
+              </div>
+
+              {aiError && (
+                <div className="admin-message admin-error" style={{ marginTop: 10 }}>
+                  <AlertCircle size={15} /> {aiError}
+                </div>
+              )}
+
+              {aiReport && (
+                <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+                  {!aiReport.ai?.available ? (
+                    <div className="admin-message admin-error" style={{ margin: 0 }}>
+                      <AlertCircle size={15} />
+                      <span>
+                        {aiReport.ai?.message ||
+                          "AI classification is unavailable right now. Use manual verification and department routing."}
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="ai-result-grid">
+                        <div className="ai-result-item">
+                          <small>
+                            Suggested Category (
+                            {typeof aiReport.ai.categoryConfidence === "number"
+                              ? `${Math.round(aiReport.ai.categoryConfidence * 100)}% confidence`
+                              : "Suggested"}
+                            )
+                          </small>
+                          <strong>{aiReport.ai.suggestedCategory}</strong>
+                          <span>{aiReport.ai.categoryReason}</span>
+                        </div>
+                        <div className="ai-result-item">
+                          <small>
+                            Recommended Department (
+                            {typeof aiReport.ai.departmentConfidence === "number"
+                              ? `${Math.round(aiReport.ai.departmentConfidence * 100)}% confidence`
+                              : "Suggested"}
+                            )
+                          </small>
+                          <strong>{aiReport.ai.recommendedDepartment}</strong>
+                          <span>{aiReport.ai.departmentReason}</span>
+                        </div>
+                      </div>
+                      <div>
+                        <button
+                          type="button"
+                          className="admin-primary-btn admin-btn-sm"
+                          onClick={applyAiSuggestions}
+                        >
+                          Apply AI Suggestions to {canVerify ? "Verify" : "Assign"} Form
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {aiReport.duplicateCheck?.potentialDuplicates?.length > 0 ? (
+                    <div className="ai-dup-box">
+                      <strong style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+                        <AlertTriangle size={14} /> Potential Related / Duplicate Complaints (
+                        {aiReport.duplicateCheck.detectionMethod === "ai_semantic_plus_text_geo"
+                          ? "AI + Geo Check"
+                          : "Text & Location Check"}
+                        )
+                      </strong>
+                      {aiReport.duplicateCheck.potentialDuplicates.map((dup) => (
+                        <div key={dup.complaintId} className="ai-dup-item">
+                          <div>
+                            <strong>{dup.complaintId}</strong> · {dup.title} ({dup.status})
+                          </div>
+                          <div style={{ fontSize: 12, color: "#5e5673", marginTop: 2 }}>
+                            {dup.reason}
+                            {dup.distanceMeters != null ? ` · ${dup.distanceMeters}m away` : ""}
+                            {dup.similarityScore != null
+                              ? ` · ${Math.round(dup.similarityScore * 100)}% match`
+                              : ""}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 12, color: "#4a4359" }}>
+                      No similar open or recent complaints detected nearby (
+                      {aiReport.duplicateCheck?.detectionMethod === "ai_semantic_plus_text_geo"
+                        ? "AI + Geo Check"
+                        : "Text & Location Check"}
+                      ).
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {complaint.evidence?.length > 0 && (
             <div>
@@ -269,6 +481,18 @@ function AdminComplaintModal({
                   <div className="admin-grid-2" style={{ marginTop: 0 }}>
                     <select
                       className="admin-select"
+                      aria-label="Verification category"
+                      value={verifyForm.category}
+                      onChange={(e) => setVerifyForm({ ...verifyForm, category: e.target.value })}
+                    >
+                      <option value="">Keep Current Category ({complaint.category})</option>
+                      {CATEGORY_OPTIONS.map((cat) => (
+                        <option key={cat} value={cat}>{cat}</option>
+                      ))}
+                    </select>
+                    <select
+                      className="admin-select"
+                      aria-label="Verification priority"
                       value={verifyForm.priority}
                       onChange={(e) => setVerifyForm({ ...verifyForm, priority: e.target.value })}
                     >
@@ -277,17 +501,18 @@ function AdminComplaintModal({
                       <option value="High">High Priority</option>
                       <option value="Critical">Critical Priority</option>
                     </select>
-                    <select
-                      className="admin-select"
-                      value={verifyForm.department}
-                      onChange={(e) => setVerifyForm({ ...verifyForm, department: e.target.value })}
-                    >
-                      <option value="">Keep Current Department</option>
-                      {activeDepts.map((d) => (
-                        <option key={d._id} value={d.name}>{d.name}</option>
-                      ))}
-                    </select>
                   </div>
+                  <select
+                    className="admin-select"
+                    aria-label="Verification department"
+                    value={verifyForm.department}
+                    onChange={(e) => setVerifyForm({ ...verifyForm, department: e.target.value })}
+                  >
+                    <option value="">Keep Current Department ({complaint.assignedDepartment})</option>
+                    {activeDepts.map((d) => (
+                      <option key={d._id} value={d.name}>{d.name}</option>
+                    ))}
+                  </select>
                   <input
                     className="admin-input"
                     placeholder="Optional verification remarks..."

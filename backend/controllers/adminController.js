@@ -4,6 +4,10 @@ const Department = require("../models/Department");
 const AuthorityInvite = require("../models/AuthorityInvite");
 const { ensureDefaultDepartments } = require("../utils/departmentDefaults");
 const {
+  ALLOWED_CATEGORIES,
+  analyzeComplaintSubmission,
+} = require("../utils/aiService");
+const {
   buildContainsInsensitiveRegex,
   buildExactInsensitiveRegex,
 } = require("../utils/jurisdiction");
@@ -426,13 +430,21 @@ const verifyAdminComplaint = async (req, res) => {
       });
     }
 
-    const { remarks, priority, department } = req.body || {};
+    const { remarks, priority, department, category } = req.body || {};
 
     if (priority) {
       if (!PRIORITIES.includes(priority)) {
         return res.status(400).json({ success: false, message: "Invalid priority value." });
       }
       complaint.priority = priority;
+    }
+
+    const cleanCategory = asCleanString(category);
+    if (cleanCategory) {
+      if (!ALLOWED_CATEGORIES.includes(cleanCategory)) {
+        return res.status(400).json({ success: false, message: "Invalid category value." });
+      }
+      complaint.category = cleanCategory;
     }
 
     const cleanDept = asCleanString(department);
@@ -1641,6 +1653,64 @@ const toggleAdminDepartmentStatus = async (req, res) => {
   }
 };
 
+const recommendAdminComplaintRouting = async (req, res) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid complaint ID." });
+    }
+
+    const complaint = await Complaint.findById(req.params.id);
+    if (!complaint) {
+      return res.status(404).json({ success: false, message: "Complaint not found." });
+    }
+
+    const result = await analyzeComplaintSubmission({
+      title: complaint.title,
+      description: complaint.description,
+      category: complaint.category,
+      location: complaint.location?.address || "",
+      administrativeArea: complaint.administrativeArea || "",
+      latitude: complaint.location?.coordinates?.latitude ?? null,
+      longitude: complaint.location?.coordinates?.longitude ?? null,
+      excludeComplaintId: complaint._id,
+    });
+
+    if (result.ai.available) {
+      complaint.aiMetadata = {
+        aiAnalyzed: true,
+        provider: result.ai.provider || "",
+        model: result.ai.model || "",
+        suggestedCategory: result.ai.suggestedCategory || "",
+        categoryConfidence: result.ai.categoryConfidence,
+        categoryReason: result.ai.categoryReason || "",
+        recommendedDepartment: result.ai.recommendedDepartment || "",
+        departmentConfidence: result.ai.departmentConfidence,
+        departmentReason: result.ai.departmentReason || "",
+        citizenOverrodeCategory: complaint.category !== result.ai.suggestedCategory,
+        citizenOverrodeDepartment:
+          complaint.assignedDepartment !== result.ai.recommendedDepartment,
+        duplicateCheckMethod: result.duplicateCheck.detectionMethod,
+        duplicateFlaggedCount: result.duplicateCheck.potentialDuplicates.length,
+        analyzedAt: new Date(),
+      };
+      await complaint.save();
+    }
+
+    const updated = await populateAdminComplaint(Complaint.findById(complaint._id));
+    return res.status(200).json({
+      success: true,
+      ...result,
+      complaint: updated,
+    });
+  } catch (error) {
+    console.error("Admin AI recommend error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to generate complaint routing analysis.",
+    });
+  }
+};
+
 module.exports = {
   getAdminOverview,
   listAdminComplaints,
@@ -1650,6 +1720,7 @@ module.exports = {
   assignAdminComplaint,
   updateAdminComplaintPriority,
   escalateAdminComplaint,
+  recommendAdminComplaintRouting,
   listAdminAuthorities,
   listSupervisors,
   getAdminAuthorityDetail,

@@ -41,9 +41,9 @@ const features = [
   },
   {
     icon: BrainCircuit,
-    title: "AI-Powered Analysis",
+    title: "Guided Grievance Triage",
     description:
-      "Intelligent classification, urgency detection and automated complaint routing.",
+      "AI-assisted category and department suggestions with duplicate checks when enabled, plus reliable manual selection.",
     color: "blue",
   },
   {
@@ -70,8 +70,8 @@ const steps = [
   },
   {
     number: "02",
-    title: "AI analyses your issue",
-    description: "Our intelligent system identifies the category and urgency.",
+    title: "Smart department routing",
+    description: "Optional AI analysis and structured rules help route your issue to the right civic team.",
   },
   {
     number: "03",
@@ -440,7 +440,7 @@ function App() {
 
             <div className="hero-trust">
               <span><ShieldCheck size={17} /> Transparent process</span>
-              <span><BrainCircuit size={17} /> AI-assisted routing</span>
+              <span><BrainCircuit size={17} /> Smart triage & tracking</span>
             </div>
           </div>
 
@@ -492,7 +492,7 @@ function App() {
                 </div>
                 <div className="activity-item">
                   <span className="activity-dot dot-blue" />
-                  <div><strong>AI classification</strong><small>Identifying the right department</small></div>
+                  <div><strong>Smart classification</strong><small>AI-assisted category & department routing</small></div>
                   <Sparkles size={16} className="activity-sparkle" />
                 </div>
                 <div className="activity-item">
@@ -510,7 +510,7 @@ function App() {
 
             <div className="floating-chip chip-top">
               <span className="chip-icon"><BrainCircuit size={18} /></span>
-              <div><strong>AI Powered</strong><small>Intelligent routing</small></div>
+              <div><strong>Smart Triage</strong><small>AI-assisted routing</small></div>
             </div>
 
             <div className="floating-chip chip-bottom">

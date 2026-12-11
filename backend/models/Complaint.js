@@ -396,6 +396,23 @@ const complaintSchema = new mongoose.Schema(
       default: null,
     },
 
+    aiMetadata: {
+      aiAnalyzed: { type: Boolean, default: false },
+      provider: { type: String, trim: true, default: "" },
+      model: { type: String, trim: true, default: "" },
+      suggestedCategory: { type: String, trim: true, default: "" },
+      categoryConfidence: { type: Number, min: 0, max: 1, default: null },
+      categoryReason: { type: String, trim: true, default: "" },
+      recommendedDepartment: { type: String, trim: true, default: "" },
+      departmentConfidence: { type: Number, min: 0, max: 1, default: null },
+      departmentReason: { type: String, trim: true, default: "" },
+      citizenOverrodeCategory: { type: Boolean, default: false },
+      citizenOverrodeDepartment: { type: Boolean, default: false },
+      duplicateCheckMethod: { type: String, trim: true, default: "" },
+      duplicateFlaggedCount: { type: Number, min: 0, default: 0 },
+      analyzedAt: { type: Date, default: null },
+    },
+
     citizenRating: {
       type: Number,
       min: 1,

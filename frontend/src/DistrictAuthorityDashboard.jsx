@@ -359,7 +359,7 @@ function DistrictAuthorityDashboard({ user, onBack, onLogout, onUserUpdate }) {
 
         <main className="ad-content">
           {feedback.text && (
-            <div className={`ad-alert ${feedback.type}`}>
+            <div className={`ad-alert ${feedback.type}`} role="alert">
               {feedback.type === "success" ? <CheckCircle2 size={17} /> : <AlertTriangle size={17} />}
               {feedback.text}
             </div>
@@ -419,6 +419,28 @@ function DistrictAuthorityDashboard({ user, onBack, onLogout, onUserUpdate }) {
                   <small>Verified closures</small>
                 </div>
               </section>
+
+              {(stats.escalatedCount > 0 || stats.overdueCount > 0) && (
+                <section className="ad-action-callout">
+                  <div>
+                    <strong>District Intervention Needed</strong>
+                    <p>
+                      {stats.escalatedCount > 0
+                        ? `${stats.escalatedCount} escalated complaint(s) require district review or reassignment. `
+                        : ""}
+                      {stats.overdueCount > 0
+                        ? `${stats.overdueCount} district grievance(s) are currently past SLA deadlines.`
+                        : ""}
+                    </p>
+                  </div>
+                  <button
+                    className="ad-btn-primary"
+                    onClick={() => setActiveTab("Escalations & High Priority")}
+                  >
+                    <AlertOctagon size={15} /> Open Escalations
+                  </button>
+                </section>
+              )}
 
               <div className="ad-grid-2">
                 <section className="ad-card">
