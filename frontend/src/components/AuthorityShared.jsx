@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   KeyRound,
   UserRound,
+  LogOut,
 } from "lucide-react";
 import API from "../api/axios";
 import { EvidenceGallery } from "./EvidenceViewer";
@@ -226,7 +227,7 @@ export function ComplaintDetailModal({ complaint, onClose, renderActions }) {
   );
 }
 
-export function AccountProfilePanel({ user, onUserUpdate }) {
+export function AccountProfilePanel({ user, onUserUpdate, onLogout }) {
   const [profile, setProfile] = useState({
     name: user?.name || "",
     phone: user?.phone || "",
@@ -418,7 +419,13 @@ export function AccountProfilePanel({ user, onUserUpdate }) {
             </div>
           )}
 
-          <div>
+          <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+            {onLogout && (
+              <button type="button" className="ad-btn-secondary" onClick={onLogout}>
+                <LogOut size={15} />
+                Sign Out
+              </button>
+            )}
             <button className="ad-btn-primary" type="submit" disabled={savingPassword}>
               <ShieldCheck size={15} />
               {savingPassword ? "Updating..." : "Update Password"}

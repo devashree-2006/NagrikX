@@ -259,15 +259,6 @@ function App() {
             >
               Back to Home
             </button>
-            {currentUser && (
-              <button
-                type="button"
-                className="button button-outline"
-                onClick={handleLogout}
-              >
-                Sign Out
-              </button>
-            )}
           </div>
         </div>
       </div>

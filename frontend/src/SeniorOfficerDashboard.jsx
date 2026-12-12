@@ -305,12 +305,6 @@ function SeniorOfficerDashboard({ user, onBack, onLogout, onUserUpdate }) {
             <LogOut size={17} />
             <span>Back to Home</span>
           </button>
-          {onLogout && (
-            <button className="ad-nav-btn" onClick={onLogout}>
-              <LogOut size={17} />
-              <span>Sign Out</span>
-            </button>
-          )}
         </div>
       </aside>
 
@@ -826,7 +820,11 @@ function SeniorOfficerDashboard({ user, onBack, onLogout, onUserUpdate }) {
           )}
 
           {activeTab === "Profile & Security" && (
-            <AccountProfilePanel user={user} onUserUpdate={onUserUpdate} />
+            <AccountProfilePanel
+              user={user}
+              onUserUpdate={onUserUpdate}
+              onLogout={onLogout}
+            />
           )}
         </main>
 
