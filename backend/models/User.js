@@ -70,6 +70,12 @@ const userSchema = new mongoose.Schema(
       emailAssignments: { type: Boolean, default: true },
       emailEscalations: { type: Boolean, default: true },
       emailInfoRequests: { type: Boolean, default: true }
+    },
+
+    rewardPoints: {
+      type: Number,
+      default: 0,
+      min: 0
     }
   },
   {

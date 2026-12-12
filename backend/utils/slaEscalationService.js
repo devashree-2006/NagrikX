@@ -2,6 +2,7 @@ const os = require("os");
 const Complaint = require("../models/Complaint");
 const Department = require("../models/Department");
 const SchedulerLock = require("../models/SchedulerLock");
+const User = require("../models/User");
 const {
   createAndDispatchNotification,
   notifyUsers,
@@ -11,7 +12,12 @@ const {
 } = require("./notificationService");
 
 const CLOSED_STATUSES = ["Verified Resolved", "Resolved", "Rejected"];
-const DEFAULT_SLA_HOURS = 72;
+const getInitialSlaDays = () => {
+  const parsed = parseInt(process.env.INITIAL_SLA_DAYS, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 21;
+};
+const getInitialSlaHours = () => getInitialSlaDays() * 24;
+const DEFAULT_SLA_HOURS = 504; // 21 days default initial SLA
 const APPROACHING_WINDOW_MS = 12 * 60 * 60 * 1000;
 const ESCALATION_STEP_GRACE_MS = 24 * 60 * 60 * 1000;
 
@@ -20,7 +26,7 @@ const computeEffectiveDueDate = (complaint, deptSlaMap) => {
     return new Date(complaint.dueDate);
   }
   const slaHours =
-    deptSlaMap.get(complaint.assignedDepartment) || DEFAULT_SLA_HOURS;
+    deptSlaMap.get(complaint.assignedDepartment) || getInitialSlaHours() || DEFAULT_SLA_HOURS;
   const createdMs = new Date(complaint.createdAt || Date.now()).getTime();
   return new Date(createdMs + slaHours * 60 * 60 * 1000);
 };
@@ -143,6 +149,38 @@ const runSlaEscalationCycle = async (options = {}) => {
 
       const reason = `Automatic SLA escalation (Level ${targetLevel} — ${targetLabel}): complaint exceeded deadline (${effectiveDue.toISOString().slice(0, 10)}).`;
 
+      let previousAuthorityDoc = null;
+      if (candidate.assignedOfficer) {
+        previousAuthorityDoc = await User.findById(candidate.assignedOfficer)
+          .select("_id name role")
+          .lean();
+      }
+
+      let authorityTargets = [];
+      if (targetLevel === 1) {
+        authorityTargets = await findJurisdictionSeniorOfficers(candidate);
+        if (authorityTargets.length === 0) {
+          authorityTargets = await findDistrictAuthorities(candidate);
+        }
+      } else if (targetLevel === 2) {
+        authorityTargets = await findDistrictAuthorities(candidate);
+        if (authorityTargets.length === 0) {
+          authorityTargets = await findActiveAdmins();
+        }
+      } else {
+        authorityTargets = await findActiveAdmins();
+      }
+
+      if (authorityTargets.length === 0) {
+        authorityTargets = await findActiveAdmins();
+      }
+
+      const newAuthorityDoc = authorityTargets[0] || null;
+      const previousName = previousAuthorityDoc?.name || candidate.assignedDepartment || "Department Authority";
+      const previousRole = previousAuthorityDoc?.role || "department_authority";
+      const newName = newAuthorityDoc?.name || targetLabel;
+      const newRole = newAuthorityDoc?.role || targetLabel.toLowerCase().replace(/\s+/g, "_");
+
       const escalated = await Complaint.findOneAndUpdate(
         {
           _id: candidate._id,
@@ -160,9 +198,21 @@ const runSlaEscalationCycle = async (options = {}) => {
             escalationReason: reason,
           },
           $push: {
+            escalationHistory: {
+              level: targetLevel,
+              reason,
+              previousAuthority: previousAuthorityDoc?._id || null,
+              previousAuthorityName: previousName,
+              previousAuthorityRole: previousRole,
+              newAuthority: newAuthorityDoc?._id || null,
+              newAuthorityName: newName,
+              newAuthorityRole: newRole,
+              escalatedAt: now,
+              triggeredBy: "system",
+            },
             timeline: {
               action: `Automatic SLA Escalation (Level ${targetLevel})`,
-              description: reason,
+              description: `${reason} Escalated from ${previousName} to ${newName} (${targetLabel}).`,
               performedByRole: "system",
               createdAt: now,
             },
@@ -173,33 +223,14 @@ const runSlaEscalationCycle = async (options = {}) => {
 
       if (!escalated) continue;
 
-      let authorityTargets = [];
-      if (targetLevel === 1) {
-        authorityTargets = await findJurisdictionSeniorOfficers(escalated);
-        if (authorityTargets.length === 0) {
-          authorityTargets = await findDistrictAuthorities(escalated);
-        }
-        escalatedLevel1 += 1;
-      } else if (targetLevel === 2) {
-        authorityTargets = await findDistrictAuthorities(escalated);
-        if (authorityTargets.length === 0) {
-          authorityTargets = await findActiveAdmins();
-        }
-        escalatedLevel2 += 1;
-      } else {
-        authorityTargets = await findActiveAdmins();
-        escalatedLevel3 += 1;
-      }
-
-      // Fallback to active admins if no local authority exists for jurisdiction
-      if (authorityTargets.length === 0) {
-        authorityTargets = await findActiveAdmins();
-      }
+      if (targetLevel === 1) escalatedLevel1 += 1;
+      else if (targetLevel === 2) escalatedLevel2 += 1;
+      else escalatedLevel3 += 1;
 
       await notifyUsers(authorityTargets, () => ({
         complaint: escalated,
         title: `SLA Breach Escalated (Level ${targetLevel}): ${escalated.complaintId}`,
-        message: reason,
+        message: `${reason} Escalated from ${previousName} to ${targetLabel}.`,
         notificationType: "sla_overdue",
         deduplicationKey: `sla_escalate:${escalated._id}:L${targetLevel}`,
         actionRoute,
@@ -210,6 +241,24 @@ const runSlaEscalationCycle = async (options = {}) => {
           summary: reason,
         },
       }));
+
+      // Also notify Platform Admins on SLA escalations (avoiding duplicate notifications if admin was already in authorityTargets)
+      const adminTargets = await findActiveAdmins();
+      const targetIdsSet = new Set(authorityTargets.map((u) => String(u._id)));
+      const nonDuplicateAdmins = adminTargets.filter(
+        (adm) => !targetIdsSet.has(String(adm._id))
+      );
+      if (nonDuplicateAdmins.length > 0) {
+        await notifyUsers(nonDuplicateAdmins, () => ({
+          complaint: escalated,
+          title: `SLA Escalation Notice (Level ${targetLevel}): ${escalated.complaintId}`,
+          message: `Complaint "${escalated.title}" escalated from ${previousName} to ${targetLabel}.`,
+          notificationType: "sla_overdue",
+          deduplicationKey: `sla_escalate_adm:${escalated._id}:L${targetLevel}`,
+          actionRoute: "Complaints",
+          preferenceKey: "emailEscalations",
+        }));
+      }
 
       // Notify citizen of escalation status update
       await createAndDispatchNotification({
@@ -310,6 +359,8 @@ const runLockedSlaSweep = async (options = {}) => {
 };
 
 module.exports = {
+  getInitialSlaDays,
+  getInitialSlaHours,
   computeEffectiveDueDate,
   runSlaEscalationCycle,
   runLockedSlaSweep,

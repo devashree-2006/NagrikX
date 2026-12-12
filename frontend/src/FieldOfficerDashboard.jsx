@@ -761,8 +761,23 @@ function FieldOfficerDashboard({ user, onBack, onLogout, onUserUpdate }) {
                         <strong>{workspaceComplaint.location?.address}</strong>
                       </div>
                       <div className="ad-detail-item">
-                        <small>Citizen</small>
-                        <strong>{workspaceComplaint.citizen?.name} · {workspaceComplaint.citizen?.phone}</strong>
+                        <small>Citizen Contact</small>
+                        <strong>
+                          {workspaceComplaint.complainantContact?.name ||
+                            workspaceComplaint.citizen?.name ||
+                            "Citizen"}{" "}
+                          ·{" "}
+                          {workspaceComplaint.complainantContact?.phone ||
+                            workspaceComplaint.citizen?.phone ||
+                            "Not available"}
+                        </strong>
+                        {(workspaceComplaint.complainantContact?.email ||
+                          workspaceComplaint.citizen?.email) && (
+                          <div style={{ fontSize: 12, color: "#5b5374", marginTop: 2 }}>
+                            {workspaceComplaint.complainantContact?.email ||
+                              workspaceComplaint.citizen?.email}
+                          </div>
+                        )}
                       </div>
                     </div>
 

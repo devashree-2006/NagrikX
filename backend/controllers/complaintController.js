@@ -3,10 +3,12 @@ const path = require("path");
 const axios = require("axios");
 const Complaint = require("../models/Complaint");
 const Department = require("../models/Department");
+const AuthorityContact = require("../models/AuthorityContact");
 const { UPLOAD_DIR, cleanupFiles } = require("../middleware/uploadMiddleware");
 const {
   buildComplaintScopeQuery,
   buildContainsInsensitiveRegex,
+  buildExactInsensitiveRegex,
 } = require("../utils/jurisdiction");
 const {
   createAndDispatchNotification,
@@ -17,7 +19,16 @@ const {
   ALLOWED_CATEGORIES,
   analyzeComplaintSubmission,
 } = require("../utils/aiService");
-const { ensureDefaultDepartments } = require("../utils/departmentDefaults");
+const {
+  PRIMARY_CITIZEN_DEPARTMENTS,
+  PRIMARY_CATEGORY_TO_DEPARTMENT,
+  ensureDefaultDepartments,
+} = require("../utils/departmentDefaults");
+const { getInitialSlaHours } = require("../utils/slaEscalationService");
+const {
+  getCitizenRewardSummary,
+  requestCitizenVoucher,
+} = require("../utils/rewardService");
 const { isValidObjectId, asCleanString, parsePagination } = require("../utils/requestSanitizers");
 
 const departmentMapping = {
@@ -60,6 +71,7 @@ const createComplaint = async (req, res) => {
       latitude,
       longitude,
       aiAnalysis,
+      directContactLog,
     } = req.body || {};
 
     const cleanTitle = asCleanString(title);
@@ -161,7 +173,29 @@ const createComplaint = async (req, res) => {
     const deptDocForSla = await Department.findOne({
       name: resolvedDepartment,
     }).select("slaHours");
-    const slaHours = deptDocForSla?.slaHours || 72;
+    const slaHours = Math.max(deptDocForSla?.slaHours || 0, getInitialSlaHours());
+
+    let parsedDirectContact = undefined;
+    if (directContactLog) {
+      let dcObj = directContactLog;
+      if (typeof directContactLog === "string") {
+        try {
+          dcObj = JSON.parse(directContactLog);
+        } catch {
+          dcObj = null;
+        }
+      }
+      if (dcObj && typeof dcObj === "object" && ["call", "email"].includes(dcObj.contactedVia)) {
+        parsedDirectContact = {
+          contactedVia: dcObj.contactedVia,
+          authorityName: asCleanString(dcObj.authorityName).slice(0, 120),
+          authorityDesignation: asCleanString(dcObj.authorityDesignation).slice(0, 120),
+          authorityEmail: asCleanString(dcObj.authorityEmail).slice(0, 180),
+          authorityPhone: asCleanString(dcObj.authorityPhone).slice(0, 25),
+          contactedAt: new Date(),
+        };
+      }
+    }
 
     let parsedAiMetadata = undefined;
     if (aiAnalysis) {
@@ -204,8 +238,26 @@ const createComplaint = async (req, res) => {
       }
     }
 
+    const complainantName = asCleanString(req.user?.name).slice(0, 120);
+    const complainantEmail = asCleanString(req.user?.email).toLowerCase().slice(0, 180);
+    const complainantPhone = asCleanString(req.user?.phone).slice(0, 25);
+
+    if (!complainantName || !complainantEmail || !complainantPhone) {
+      cleanupFiles(req.files);
+      return res.status(400).json({
+        success: false,
+        message:
+          "Your registered full name, email address, and mobile number must be complete on your profile before submitting a complaint.",
+      });
+    }
+
     const complaint = new Complaint({
       citizen: req.user._id,
+      complainantContact: {
+        name: complainantName,
+        email: complainantEmail,
+        phone: complainantPhone,
+      },
       title: cleanTitle,
       description: cleanDescription,
       category: cleanCategory,
@@ -221,10 +273,13 @@ const createComplaint = async (req, res) => {
       dueDate: new Date(Date.now() + slaHours * 60 * 60 * 1000),
       status: "Submitted",
       ...(parsedAiMetadata ? { aiMetadata: parsedAiMetadata } : {}),
+      ...(parsedDirectContact ? { directContactLog: parsedDirectContact } : {}),
       timeline: [
         {
           action: "Complaint Submitted",
-          description: `Citizen submitted a new complaint routed to ${resolvedDepartment}.`,
+          description: parsedDirectContact
+            ? `Citizen submitted a new complaint routed to ${resolvedDepartment} and logged a prior direct ${parsedDirectContact.contactedVia} to ${parsedDirectContact.authorityName || "local authority"}.`
+            : `Citizen submitted a new complaint routed to ${resolvedDepartment}.`,
           performedBy: req.user._id,
           performedByRole: "citizen",
         },
@@ -989,12 +1044,224 @@ const getActiveDepartmentsForCitizen = async (req, res) => {
     return res.status(200).json({
       success: true,
       departments,
+      primaryDepartments: PRIMARY_CITIZEN_DEPARTMENTS,
+      categoryDepartmentMap: PRIMARY_CATEGORY_TO_DEPARTMENT,
     });
   } catch (error) {
     console.error("Get active departments error:", error.message);
     return res.status(500).json({
       success: false,
       message: "Unable to fetch active departments.",
+    });
+  }
+};
+
+const haversineDistanceKm = (lat1, lng1, lat2, lng2) => {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+// Look up the nearest verified lower-level authority contact by department and location
+const lookupNearestAuthorityContact = async (req, res) => {
+  try {
+    const department = asCleanString(req.query.department);
+    const address = asCleanString(req.query.address);
+    const area = asCleanString(req.query.area);
+    const latNum = req.query.lat !== undefined && req.query.lat !== "" ? Number(req.query.lat) : null;
+    const lngNum = req.query.lng !== undefined && req.query.lng !== "" ? Number(req.query.lng) : null;
+    const hasGps =
+      Number.isFinite(latNum) &&
+      Number.isFinite(lngNum) &&
+      latNum >= -90 &&
+      latNum <= 90 &&
+      lngNum >= -180 &&
+      lngNum <= 180;
+
+    if (!department) {
+      return res.status(400).json({
+        success: false,
+        message: "Department is required to look up the nearest authority contact.",
+      });
+    }
+
+    const deptNamesToSearch = [department];
+    if (department.toLowerCase() === "roadways department") {
+      deptNamesToSearch.push("Public Works Department");
+    }
+
+    const contacts = await AuthorityContact.find({
+      isActive: true,
+      verificationStatus: "verified",
+      department: { $in: deptNamesToSearch.map((d) => buildExactInsensitiveRegex(d)) },
+    })
+      .select("name designation department phone email ward locality administrativeArea coordinates verificationStatus")
+      .lean();
+
+    if (!contacts.length) {
+      return res.status(200).json({
+        success: true,
+        found: false,
+        contact: null,
+        message: `No verified local authority contact is currently configured for ${department}${
+          area || address ? " in this area" : ""
+        }.`,
+      });
+    }
+
+    const locationTokens = new Set(
+      `${address} ${area}`
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, " ")
+        .split(/\s+/)
+        .filter((t) => t.length >= 3)
+    );
+
+    const scored = contacts
+      .map((c) => {
+        const contactLat = c.coordinates?.latitude;
+        const contactLng = c.coordinates?.longitude;
+        const contactHasGps =
+          typeof contactLat === "number" &&
+          typeof contactLng === "number" &&
+          Number.isFinite(contactLat) &&
+          Number.isFinite(contactLng);
+
+        const distanceKm =
+          hasGps && contactHasGps
+            ? Number(haversineDistanceKm(latNum, lngNum, contactLat, contactLng).toFixed(2))
+            : null;
+
+        const contactTokens = `${c.ward || ""} ${c.locality || ""} ${c.administrativeArea || ""}`
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, " ")
+          .split(/\s+/)
+          .filter((t) => t.length >= 3);
+
+        let textMatches = 0;
+        contactTokens.forEach((tok) => {
+          if (locationTokens.has(tok)) textMatches += 1;
+        });
+
+        const exactDeptBonus =
+          String(c.department || "").toLowerCase() === department.toLowerCase() ? 2 : 0;
+
+        // Score higher for text match + exact department + closer GPS distance
+        const gpsBonus =
+          distanceKm !== null ? Math.max(0, 10 - Math.min(10, distanceKm)) : 0;
+        const score = exactDeptBonus + textMatches * 5 + gpsBonus;
+
+        return {
+          ...c,
+          distanceKm,
+          textMatches,
+          score,
+        };
+      })
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (a.distanceKm !== null && b.distanceKm !== null) {
+          return a.distanceKm - b.distanceKm;
+        }
+        return 0;
+      });
+
+    const best = scored[0];
+    const hasLocationCriteria = locationTokens.size > 0 || hasGps;
+    const isJurisdictionMatch =
+      !hasLocationCriteria ||
+      best.textMatches > 0 ||
+      (best.distanceKm !== null && best.distanceKm <= 35) ||
+      /^all(\s+areas)?$/i.test(String(best.administrativeArea || "").trim());
+
+    if (!isJurisdictionMatch) {
+      return res.status(200).json({
+        success: true,
+        found: false,
+        contact: null,
+        message: `No verified lower-level authority contact is currently available for ${department} in this location. Please submit your complaint through NagrikX below so it is tracked and routed automatically.`,
+      });
+    }
+
+    const sanitizedPhone = String(best.phone || "").replace(/[^\d+]/g, "");
+
+    return res.status(200).json({
+      success: true,
+      found: true,
+      contact: {
+        _id: best._id,
+        name: best.name,
+        designation: best.designation,
+        department: best.department,
+        phone: best.phone,
+        telUri: sanitizedPhone ? `tel:${sanitizedPhone}` : "",
+        email: best.email,
+        ward: best.ward,
+        locality: best.locality,
+        administrativeArea: best.administrativeArea,
+        verificationStatus: best.verificationStatus,
+        distanceKm: best.distanceKm,
+        matchedBy:
+          best.distanceKm !== null
+            ? `GPS proximity (~${best.distanceKm} km away)`
+            : best.textMatches > 0
+              ? "Jurisdiction / locality match"
+              : "Department default verified contact",
+      },
+    });
+  } catch (error) {
+    console.error("Authority contact lookup error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to look up nearest verified authority contact.",
+    });
+  }
+};
+
+// Return Citizen Reward balance, resolved complaint transactions, 20-point progress & vouchers
+const getMyRewards = async (req, res) => {
+  try {
+    const summary = await getCitizenRewardSummary(req.user._id);
+    return res.status(200).json({
+      success: true,
+      rewards: summary,
+    });
+  } catch (error) {
+    console.error("Get citizen rewards error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to load reward points right now.",
+    });
+  }
+};
+
+// Citizen requests an evaluation reward voucher once reaching 20 points
+const requestMyVoucher = async (req, res) => {
+  try {
+    const result = await requestCitizenVoucher(req.user._id);
+    if (!result.ok) {
+      return res.status(result.status).json({
+        success: false,
+        message: result.message,
+      });
+    }
+    const summary = await getCitizenRewardSummary(req.user._id);
+    return res.status(result.status).json({
+      success: true,
+      message: result.message,
+      voucher: result.voucher,
+      rewards: summary,
+    });
+  } catch (error) {
+    console.error("Request reward voucher error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to request reward voucher right now.",
     });
   }
 };
@@ -1094,4 +1361,7 @@ module.exports = {
   analyzeComplaintDraft,
   getActiveDepartmentsForCitizen,
   reverseGeocodeCoordinates,
+  lookupNearestAuthorityContact,
+  getMyRewards,
+  requestMyVoucher,
 };

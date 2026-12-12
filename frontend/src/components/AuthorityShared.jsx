@@ -113,11 +113,18 @@ export function ComplaintDetailModal({ complaint, onClose, renderActions }) {
               )}
             </div>
             <div className="ad-detail-item">
-              <small>Citizen</small>
+              <small>Citizen Contact</small>
               <strong>
-                {complaint.citizen?.name || "Citizen"}
-                {complaint.citizen?.phone ? ` · ${complaint.citizen.phone}` : ""}
+                {complaint.complainantContact?.name || complaint.citizen?.name || "Citizen"}
+                {(complaint.complainantContact?.phone || complaint.citizen?.phone)
+                  ? ` · ${complaint.complainantContact?.phone || complaint.citizen?.phone}`
+                  : ""}
               </strong>
+              {(complaint.complainantContact?.email || complaint.citizen?.email) && (
+                <div style={{ fontSize: 12, color: "#5b5374", marginTop: 2 }}>
+                  {complaint.complainantContact?.email || complaint.citizen?.email}
+                </div>
+              )}
             </div>
             <div className="ad-detail-item">
               <small>Submitted On</small>

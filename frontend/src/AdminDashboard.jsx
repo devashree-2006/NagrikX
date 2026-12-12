@@ -26,13 +26,16 @@ import {
   SlidersHorizontal,
   AlertTriangle,
   Clock,
+  Gift,
 } from "lucide-react";
 
 import API from "./api/axios";
 import "./AdminDashboard.css";
 import AdminComplaintModal from "./components/admin/AdminComplaintModal";
 import AdminAuthoritySection from "./components/admin/AdminAuthoritySection";
+import AdminContactsSection from "./components/admin/AdminContactsSection";
 import AdminDepartmentSection from "./components/admin/AdminDepartmentSection";
+import AdminVouchersSection from "./components/admin/AdminVouchersSection";
 import ReportsAnalyticsPanel from "./components/ReportsAnalyticsPanel";
 import {
   NotificationBellButton,
@@ -40,7 +43,15 @@ import {
   NotificationPreferencesCard,
 } from "./components/NotificationWidgets";
 import { useUnreadNotifications } from "./hooks/useUnreadNotifications";
-import { formatDate, formatDateTime, isComplaintOverdue } from "./utils/complaintFormat";
+import {
+  formatDate,
+  formatDateTime,
+  formatReadableActivityAction,
+  formatRemainingSla,
+  formatRoleLabel,
+  getAdminRecommendedAction,
+  isComplaintOverdue,
+} from "./utils/complaintFormat";
 
 const CATEGORIES = [
   "All",
@@ -72,6 +83,7 @@ const STATUS_BADGE = {
 function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
   const [activePage, setActivePage] = useState("Overview");
   const [authorityTab, setAuthorityTab] = useState("directory");
+  const [slaTab, setSlaTab] = useState("overdue");
   const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const { unreadCount, setUnreadCount } = useUnreadNotifications();
@@ -98,10 +110,7 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
 
   // Overview & lookup state
   const [overview, setOverview] = useState(null);
-  const [attentionQueues, setAttentionQueues] = useState({
-    needsReview: [],
-    overdue: [],
-  });
+  const [fallbackActionQueue, setFallbackActionQueue] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [authoritiesList, setAuthoritiesList] = useState([]);
   const [supervisors, setSupervisors] = useState([]);
@@ -122,6 +131,9 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
     assignedOfficer: "All",
     priority: "All",
     overdue: false,
+    dueSoon: false,
+    pendingVerification: false,
+    awaitingAssignment: false,
     dateFrom: "",
     dateTo: "",
     sortBy: "newest",
@@ -130,6 +142,7 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
   const [complaintsLoading, setComplaintsLoading] = useState(false);
   const [complaintsError, setComplaintsError] = useState("");
   const [selectedComplaint, setSelectedComplaint] = useState(null);
+  const [modalInitialPanel, setModalInitialPanel] = useState("");
 
   // Settings / Admin Profile & Password state
   const [profileForm, setProfileForm] = useState({
@@ -152,22 +165,46 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
     { label: "Authorities", icon: Users },
     { label: "Departments", icon: Building2 },
     { label: "Reports & Analytics", icon: BarChart3 },
+    { label: "Reward Vouchers", icon: Gift },
     { label: "Notifications", icon: Bell },
     { label: "Settings", icon: Settings },
   ];
 
   const loadOverview = useCallback(async () => {
     try {
-      const [ovRes, reviewRes, overdueRes] = await Promise.all([
-        API.get("/admin/overview"),
-        API.get("/admin/complaints", { params: { status: "Submitted", limit: 5, sortBy: "newest" } }),
-        API.get("/admin/complaints", { params: { overdue: "true", limit: 5, sortBy: "dueDate" } }),
-      ]);
-      setOverview(ovRes.data);
-      setAttentionQueues({
-        needsReview: reviewRes.data.complaints || [],
-        overdue: overdueRes.data.complaints || [],
-      });
+      const ovRes = await API.get("/admin/overview");
+      const data = ovRes.data;
+      setOverview(data);
+
+      const s = data?.stats || {};
+      const expectedAttentionCount =
+        (s.pendingVerificationCount ?? s.pendingComplaints ?? 0) +
+        (s.awaitingAssignmentCount ?? 0) +
+        (s.overdueComplaints ?? 0) +
+        (s.escalatedComplaints ?? 0);
+
+      if (
+        expectedAttentionCount > 0 &&
+        (!Array.isArray(data?.actionRequiredQueue) ||
+          data.actionRequiredQueue.length === 0)
+      ) {
+        const [pendRes, escRes, ovdRes] = await Promise.all([
+          API.get("/admin/complaints", { params: { pendingVerification: "true", limit: 6 } }),
+          API.get("/admin/complaints", { params: { status: "Escalated", limit: 6 } }),
+          API.get("/admin/complaints", { params: { overdue: "true", limit: 6 } }),
+        ]);
+        const merged = new Map();
+        [
+          ...(escRes.data?.complaints || []),
+          ...(ovdRes.data?.complaints || []),
+          ...(pendRes.data?.complaints || []),
+        ].forEach((c) => {
+          if (c && !merged.has(c._id)) merged.set(c._id, c);
+        });
+        setFallbackActionQueue(Array.from(merged.values()).slice(0, 12));
+      } else {
+        setFallbackActionQueue([]);
+      }
     } catch {
       // Handled silently on background preload
     }
@@ -220,6 +257,9 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
         }
         if (active.priority !== "All") params.priority = active.priority;
         if (active.overdue) params.overdue = "true";
+        if (active.dueSoon) params.dueSoon = "true";
+        if (active.pendingVerification) params.pendingVerification = "true";
+        if (active.awaitingAssignment) params.awaitingAssignment = "true";
         if (active.dateFrom) params.dateFrom = active.dateFrom;
         if (active.dateTo) params.dateTo = active.dateTo;
 
@@ -362,15 +402,40 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
     }
   };
 
-  const openComplaintDetail = async (id) => {
+  const openComplaintDetail = async (id, initialPanel = "") => {
     try {
       const res = await API.get(`/admin/complaints/${id}`);
+      setModalInitialPanel(initialPanel || "");
       setSelectedComplaint(res.data.complaint);
     } catch (err) {
       setComplaintsError(
         err.response?.data?.message || "Unable to load complaint details."
       );
     }
+  };
+
+  const openFilteredComplaints = (overrides = {}) => {
+    const next = {
+      search: "",
+      status: "All",
+      category: "All",
+      department: "All",
+      administrativeArea: "",
+      assignedOfficer: "All",
+      priority: "All",
+      overdue: false,
+      dueSoon: false,
+      pendingVerification: false,
+      awaitingAssignment: false,
+      dateFrom: "",
+      dateTo: "",
+      sortBy: "newest",
+      page: 1,
+      ...overrides,
+    };
+    setComplaintFilters(next);
+    selectPage("Complaints");
+    loadComplaints(next);
   };
 
   const handleAdminProfileSave = async (e) => {
@@ -431,263 +496,348 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
   });
 
   const stats = overview?.stats || {};
+  const actionQueue =
+    overview?.actionRequiredQueue?.length > 0
+      ? overview.actionRequiredQueue
+      : fallbackActionQueue;
+  const slaMonitoring = overview?.slaMonitoring || {
+    overdueCount: stats.overdueComplaints ?? 0,
+    dueSoonCount: stats.dueSoonCount ?? 0,
+    escalatedCount: stats.escalatedComplaints ?? 0,
+    overdueQueue: [],
+    dueSoonQueue: [],
+    escalatedQueue: [],
+  };
 
   const renderContent = () => {
     if (activePage === "Overview") {
+      const activeSlaList =
+        slaTab === "overdue"
+          ? slaMonitoring.overdueQueue || []
+          : slaTab === "dueSoon"
+            ? slaMonitoring.dueSoonQueue || []
+            : slaMonitoring.escalatedQueue || [];
+
       return (
         <>
           <section className="admin-welcome">
             <div>
               <span className="admin-eyebrow">
                 <ShieldCheck size={15} />
-                ADMINISTRATOR PORTAL
+                CIVIC GRIEVANCE WORKSPACE
               </span>
 
-              <h2>Welcome, {user?.name || "Administrator"}!</h2>
+              <h2>Administration Dashboard</h2>
 
               <p>
-                Monitor what is happening across NagrikX, review pending citizen grievances,
-                and address overdue SLA escalations.
+                Verify incoming citizen complaints, review advisory AI recommendations,
+                assign responsible departments and officers, and resolve overdue or escalated cases.
               </p>
 
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                 <button
                   className="admin-primary-btn"
-                  onClick={() => {
-                    const next = { ...complaintFilters, status: "Submitted", overdue: false, page: 1 };
-                    setComplaintFilters(next);
-                    selectPage("Complaints");
-                    loadComplaints(next);
-                  }}
+                  onClick={() => openFilteredComplaints({ pendingVerification: true })}
                 >
                   <FileText size={17} />
-                  Review Pending ({stats.pendingComplaints ?? 0})
+                  Verify Pending ({stats.pendingVerificationCount ?? stats.pendingComplaints ?? 0})
                 </button>
                 <button
                   className="admin-secondary-btn"
-                  onClick={() => {
-                    const next = { ...complaintFilters, status: "All", overdue: true, page: 1 };
-                    setComplaintFilters(next);
-                    selectPage("Complaints");
-                    loadComplaints(next);
-                  }}
+                  onClick={() => openFilteredComplaints({ awaitingAssignment: true })}
+                >
+                  <Users size={17} />
+                  Assign Department ({stats.awaitingAssignmentCount ?? 0})
+                </button>
+                <button
+                  className="admin-secondary-btn"
+                  onClick={() => openFilteredComplaints({ overdue: true, sortBy: "dueDate" })}
                 >
                   <AlertTriangle size={17} />
-                  View Overdue ({stats.overdueComplaints ?? 0})
-                </button>
-                <button
-                  className="admin-secondary-btn"
-                  onClick={() => selectPage("Authorities", "invite")}
-                >
-                  <UserPlus size={17} />
-                  Invite Officer
+                  Review Overdue ({stats.overdueComplaints ?? 0})
                 </button>
               </div>
             </div>
-
-            <div className="admin-welcome-icon">
-              <ShieldCheck size={55} />
-            </div>
           </section>
 
-          <section className="admin-kpi-grid">
-            <div className="admin-kpi-card">
-              <span>Needs Your Review</span>
-              <strong>{(stats.pendingComplaints ?? 0) + (stats.underVerificationComplaints ?? 0)}</strong>
+          <section className="admin-kpi-grid" aria-label="Platform grievance summary">
+            <button
+              type="button"
+              className="admin-kpi-card admin-kpi-btn"
+              onClick={() => openFilteredComplaints({ pendingVerification: true })}
+            >
+              <span>Pending Verification</span>
+              <strong>{stats.pendingVerificationCount ?? stats.pendingComplaints ?? 0}</strong>
+              <small>Submitted or reopened grievances awaiting admin check</small>
+            </button>
+            <button
+              type="button"
+              className="admin-kpi-card admin-kpi-btn"
+              onClick={() => openFilteredComplaints({ awaitingAssignment: true })}
+            >
+              <span>Awaiting Department Assignment</span>
+              <strong>{stats.awaitingAssignmentCount ?? 0}</strong>
+              <small>Verified grievances needing officer/department dispatch</small>
+            </button>
+            <button
+              type="button"
+              className="admin-kpi-card admin-kpi-btn"
+              onClick={() => openFilteredComplaints({ status: "In Progress" })}
+            >
+              <span>In Progress</span>
+              <strong>{stats.activeInProgressCount ?? (stats.assignedComplaints ?? 0) + (stats.inProgressComplaints ?? 0)}</strong>
               <small>
-                {stats.pendingComplaints ?? 0} newly submitted · {stats.underVerificationComplaints ?? 0} verifying
+                {stats.assignedComplaints ?? 0} assigned · {stats.inProgressComplaints ?? 0} active work
               </small>
-            </div>
-            <div className="admin-kpi-card">
-              <span>Active Officer Work</span>
-              <strong>{(stats.assignedComplaints ?? 0) + (stats.inProgressComplaints ?? 0)}</strong>
-              <small>
-                {stats.assignedComplaints ?? 0} assigned · {stats.inProgressComplaints ?? 0} in progress
-              </small>
-            </div>
-            <div className="admin-kpi-card">
-              <span>Overdue &amp; Escalated</span>
-              <strong style={{ color: (stats.escalatedComplaints ?? 0) + (stats.overdueComplaints ?? 0) > 0 ? "#b93333" : "inherit" }}>
-                {(stats.escalatedComplaints ?? 0) + (stats.overdueComplaints ?? 0)}
+            </button>
+            <button
+              type="button"
+              className="admin-kpi-card admin-kpi-btn"
+              onClick={() => openFilteredComplaints({ overdue: true, sortBy: "dueDate" })}
+            >
+              <span>Overdue Complaints</span>
+              <strong style={{ color: (stats.overdueComplaints ?? 0) > 0 ? "#b93333" : "inherit" }}>
+                {stats.overdueComplaints ?? 0}
               </strong>
-              <small>
-                {stats.overdueComplaints ?? 0} past SLA due date · {stats.escalatedComplaints ?? 0} escalated
-              </small>
-            </div>
-            <div className="admin-kpi-card">
-              <span>Resolved Grievances</span>
+              <small>Unresolved grievances past target SLA due date</small>
+            </button>
+            <button
+              type="button"
+              className="admin-kpi-card admin-kpi-btn"
+              onClick={() => openFilteredComplaints({ status: "Escalated" })}
+            >
+              <span>Escalated Complaints</span>
+              <strong style={{ color: (stats.escalatedComplaints ?? 0) > 0 ? "#b93333" : "inherit" }}>
+                {stats.escalatedComplaints ?? 0}
+              </strong>
+              <small>Elevated cases needing priority oversight</small>
+            </button>
+            <button
+              type="button"
+              className="admin-kpi-card admin-kpi-btn"
+              onClick={() => openFilteredComplaints({ status: "Resolved" })}
+            >
+              <span>Resolved Complaints</span>
               <strong>{stats.resolvedComplaints ?? 0}</strong>
-              <small>Out of {stats.totalComplaints ?? 0} total complaints</small>
-            </div>
-            <div className="admin-kpi-card">
-              <span>Authorities &amp; Citizens</span>
-              <strong>{stats.activeAuthorities ?? 0} / {stats.totalCitizens ?? 0}</strong>
-              <small>
-                {stats.pendingInvitesCount ?? 0} pending invites · {stats.totalDepartments ?? 0} depts
-              </small>
-            </div>
+              <small>Completed out of {stats.totalComplaints ?? 0} total submitted</small>
+            </button>
           </section>
 
-          <div className="admin-grid-2">
-            <section className="admin-page-card">
-              <div className="admin-section-heading" style={{ marginBottom: 14 }}>
-                <div>
-                  <h3>Requires Your Review</h3>
-                  <p>Newly submitted grievances waiting to be verified and routed.</p>
-                </div>
-                <button
-                  className="admin-secondary-btn admin-btn-sm"
-                  onClick={() => {
-                    const next = { ...complaintFilters, status: "Submitted", overdue: false, page: 1 };
-                    setComplaintFilters(next);
-                    selectPage("Complaints");
-                    loadComplaints(next);
-                  }}
-                >
-                  Open Queue
-                </button>
-              </div>
-              {attentionQueues.needsReview.length === 0 ? (
-                <p style={{ fontSize: 13, color: "#5e5673", margin: 0 }}>
-                  All newly submitted complaints have been reviewed.
+          <section className="admin-page-card" style={{ marginBottom: 20 }}>
+            <div className="admin-section-heading" style={{ marginBottom: 14 }}>
+              <div>
+                <h3>Action Required Queue</h3>
+                <p>
+                  Prioritized grievances needing verification, department assignment, or escalation review.
                 </p>
-              ) : (
-                <div className="admin-table-wrap">
-                  <table className="admin-table">
-                    <thead>
-                      <tr>
-                        <th>ID</th>
-                        <th>Complaint</th>
-                        <th>Department</th>
-                        <th>Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {attentionQueues.needsReview.map((c) => (
+              </div>
+              <button
+                className="admin-secondary-btn admin-btn-sm"
+                onClick={() => openFilteredComplaints({})}
+              >
+                Open All Complaints
+              </button>
+            </div>
+            {actionQueue.length === 0 ? (
+              <div className="admin-empty-state" style={{ minHeight: 150, padding: 20 }}>
+                <CheckCircle2 size={30} />
+                <h3>All priority actions are caught up</h3>
+                <p>No pending verifications, unassigned cases, or escalations need attention right now.</p>
+              </div>
+            ) : (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Complaint ID &amp; Date</th>
+                      <th>Complaint Title &amp; Category</th>
+                      <th>Citizen Location</th>
+                      <th>Suggested / Assigned Dept</th>
+                      <th>Status &amp; Priority</th>
+                      <th>Recommended Next Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {actionQueue.map((c) => {
+                      const rec = getAdminRecommendedAction(c);
+                      const suggestedDept =
+                        c.aiMetadata?.recommendedDepartment &&
+                        c.aiMetadata.recommendedDepartment !== c.assignedDepartment
+                          ? `AI: ${c.aiMetadata.recommendedDepartment} (Assigned: ${c.assignedDepartment})`
+                          : c.assignedDepartment;
+
+                      return (
                         <tr key={c._id}>
-                          <td><strong>{c.complaintId}</strong></td>
                           <td>
-                            <div>{c.title}</div>
-                            <small style={{ color: "#6f6785" }}>{c.category}</small>
+                            <strong>{c.complaintId}</strong>
+                            <div style={{ fontSize: 12, color: "#6f6785" }}>
+                              {formatDate(c.createdAt)}
+                            </div>
                           </td>
-                          <td>{c.assignedDepartment}</td>
+                          <td>
+                            <strong>{c.title}</strong>
+                            <div style={{ fontSize: 12, color: "#6f6785" }}>{c.category}</div>
+                          </td>
+                          <td>
+                            <div>{c.location?.address || "Not provided"}</div>
+                            {c.administrativeArea && (
+                              <small style={{ color: "#6f6785" }}>{c.administrativeArea}</small>
+                            )}
+                          </td>
+                          <td>{suggestedDept || "Unassigned"}</td>
+                          <td>
+                            <span className={`admin-badge ${STATUS_BADGE[c.status] || "ab-submitted"}`}>
+                              {c.status}
+                            </span>
+                            <div style={{ fontSize: 12, color: "#5e5673", marginTop: 4 }}>
+                              Priority: <strong>{c.priority || "Medium"}</strong>
+                            </div>
+                          </td>
                           <td>
                             <button
                               className="admin-primary-btn admin-btn-sm"
-                              onClick={() => openComplaintDetail(c._id)}
+                              onClick={() => openComplaintDetail(c._id, rec.panel)}
                             >
-                              Review
+                              {rec.label}
                             </button>
                           </td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
-
-            <section className="admin-page-card">
-              <div className="admin-section-heading" style={{ marginBottom: 14 }}>
-                <div>
-                  <h3>Overdue &amp; SLA Watchlist</h3>
-                  <p>Unresolved complaints that have crossed their target SLA deadline.</p>
-                </div>
-                <button
-                  className="admin-secondary-btn admin-btn-sm"
-                  onClick={() => {
-                    const next = { ...complaintFilters, status: "All", overdue: true, page: 1 };
-                    setComplaintFilters(next);
-                    selectPage("Complaints");
-                    loadComplaints(next);
-                  }}
-                >
-                  View All Overdue
-                </button>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-              {attentionQueues.overdue.length === 0 ? (
-                <p style={{ fontSize: 13, color: "#5e5673", margin: 0 }}>
-                  No overdue SLA complaints at this moment.
+            )}
+          </section>
+
+          <section className="admin-page-card" style={{ marginBottom: 20 }}>
+            <div className="admin-section-heading" style={{ marginBottom: 14 }}>
+              <div>
+                <h3>SLA Monitoring</h3>
+                <p>
+                  Consistent tracking of overdue grievances, cases due within 24 hours, and escalated complaints.
                 </p>
-              ) : (
-                <div className="admin-table-wrap">
-                  <table className="admin-table">
-                    <thead>
-                      <tr>
-                        <th>ID</th>
-                        <th>Issue &amp; Officer</th>
-                        <th>Due Date</th>
-                        <th>Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {attentionQueues.overdue.map((c) => (
+              </div>
+              <button
+                className="admin-secondary-btn admin-btn-sm"
+                onClick={() =>
+                  openFilteredComplaints(
+                    slaTab === "overdue"
+                      ? { overdue: true, sortBy: "dueDate" }
+                      : slaTab === "dueSoon"
+                        ? { dueSoon: true, sortBy: "dueDate" }
+                        : { status: "Escalated" }
+                  )
+                }
+              >
+                Open Full List
+              </button>
+            </div>
+
+            <div className="admin-sla-tabs" role="tablist" aria-label="SLA monitoring queues">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={slaTab === "overdue"}
+                className={`admin-sla-tab ${slaTab === "overdue" ? "active danger" : ""}`}
+                onClick={() => setSlaTab("overdue")}
+              >
+                Overdue Complaints ({slaMonitoring.overdueCount ?? 0})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={slaTab === "dueSoon"}
+                className={`admin-sla-tab ${slaTab === "dueSoon" ? "active warn" : ""}`}
+                onClick={() => setSlaTab("dueSoon")}
+              >
+                Due Soon — 24h ({slaMonitoring.dueSoonCount ?? 0})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={slaTab === "escalated"}
+                className={`admin-sla-tab ${slaTab === "escalated" ? "active" : ""}`}
+                onClick={() => setSlaTab("escalated")}
+              >
+                Escalated Complaints ({slaMonitoring.escalatedCount ?? 0})
+              </button>
+            </div>
+
+            {activeSlaList.length === 0 ? (
+              <p style={{ fontSize: 13.5, color: "#5e5673", margin: "12px 0 0" }}>
+                {slaTab === "overdue"
+                  ? "No unresolved complaints are past their SLA deadline."
+                  : slaTab === "dueSoon"
+                    ? "No unresolved complaints are due within the next 24 hours."
+                    : "No complaints are currently in Escalated status."}
+              </p>
+            ) : (
+              <div className="admin-table-wrap" style={{ marginTop: 12 }}>
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Complaint ID</th>
+                      <th>Complaint &amp; Department</th>
+                      <th>Status &amp; Priority</th>
+                      <th>SLA Deadline &amp; Remaining Time</th>
+                      <th>Next Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeSlaList.map((c) => {
+                      const sla = formatRemainingSla(c.dueDate, c.status);
+                      const rec = getAdminRecommendedAction(c);
+                      return (
                         <tr key={c._id}>
                           <td><strong>{c.complaintId}</strong></td>
                           <td>
-                            <div>{c.title}</div>
-                            <small style={{ color: "#6f6785" }}>
-                              {c.assignedOfficer?.name || "Unassigned"} · {c.status}
-                            </small>
+                            <strong>{c.title}</strong>
+                            <div style={{ fontSize: 12, color: "#6f6785" }}>
+                              {c.assignedDepartment} · {c.assignedOfficer?.name || "Unassigned"}
+                            </div>
                           </td>
-                          <td style={{ color: "#b93333", fontWeight: 700 }}>
-                            <Clock size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
-                            {formatDate(c.dueDate)}
+                          <td>
+                            <span className={`admin-badge ${STATUS_BADGE[c.status] || "ab-submitted"}`}>
+                              {c.status}
+                            </span>
+                            <div style={{ fontSize: 12, color: "#5e5673", marginTop: 4 }}>
+                              {c.priority || "Medium"} Priority
+                            </div>
+                          </td>
+                          <td>
+                            <div
+                              style={{
+                                fontWeight: 700,
+                                color:
+                                  sla.state === "overdue"
+                                    ? "#b93333"
+                                    : sla.state === "due_soon"
+                                      ? "#a76008"
+                                      : "#3d3552",
+                              }}
+                            >
+                              <Clock size={13} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                              {sla.label}
+                            </div>
+                            <small style={{ color: "#6f6785" }}>Due: {formatDate(c.dueDate)}</small>
                           </td>
                           <td>
                             <button
                               className="admin-secondary-btn admin-btn-sm"
-                              onClick={() => openComplaintDetail(c._id)}
+                              onClick={() => openComplaintDetail(c._id, rec.panel)}
                             >
-                              Manage
+                              {rec.label}
                             </button>
                           </td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
-          </div>
-
-          <div className="admin-action-grid admin-action-grid-4">
-            <button
-              className="admin-action-card"
-              onClick={() => selectPage("Complaints")}
-            >
-              <span className="admin-action-icon"><FileText size={22} /></span>
-              <strong>All Complaints</strong>
-              <p>Search, verify, assign, prioritize, and escalate grievances.</p>
-            </button>
-
-            <button
-              className="admin-action-card"
-              onClick={() => selectPage("Authorities", "directory")}
-            >
-              <span className="admin-action-icon"><Users size={22} /></span>
-              <strong>Authorities &amp; Invites</strong>
-              <p>Manage officers, reporting hierarchy, and pending onboarding links.</p>
-            </button>
-
-            <button
-              className="admin-action-card"
-              onClick={() => selectPage("Departments")}
-            >
-              <span className="admin-action-icon"><Building2 size={22} /></span>
-              <strong>Departments &amp; SLAs</strong>
-              <p>Configure civic departments, response SLAs, and officer rosters.</p>
-            </button>
-
-            <button
-              className="admin-action-card"
-              onClick={() => selectPage("Reports & Analytics")}
-            >
-              <span className="admin-action-icon"><BarChart3 size={22} /></span>
-              <strong>Reports &amp; Map</strong>
-              <p>Inspect live trends, map distribution, SLA compliance, and CSVs.</p>
-            </button>
-          </div>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
 
           <div className="admin-grid-2">
             <section className="admin-page-card">
@@ -809,22 +959,39 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
               <div className="admin-section-heading" style={{ marginBottom: 14 }}>
                 <div>
                   <h3>Recent Authority Activity</h3>
-                  <p>Latest administrative and officer actions.</p>
+                  <p>Who did what, on which complaint, and when it occurred.</p>
                 </div>
               </div>
               {!(overview?.recentAuthorityActivity?.length) ? (
-                <p style={{ fontSize: 12, color: "#89839b" }}>No authority activity recorded yet.</p>
+                <p style={{ fontSize: 13, color: "#6f6785" }}>No authority activity recorded yet.</p>
               ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
                   {overview.recentAuthorityActivity.map((act, idx) => (
                     <div className="admin-timeline-item" key={`${act.complaintId}-${idx}`}>
-                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 3 }}>
-                        <strong>{act.complaintId} · {act.action}</strong>
-                        <span style={{ color: "#89839b" }}>{formatDateTime(act.createdAt)}</span>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5, marginBottom: 4 }}>
+                        <strong>
+                          {act.actorName || formatRoleLabel(act.performedByRole)} ·{" "}
+                          <span style={{ color: "#5c49e6" }}>
+                            {formatReadableActivityAction(act.action)}
+                          </span>
+                        </strong>
+                        <span style={{ color: "#6f6785", fontSize: 12 }}>
+                          {formatDateTime(act.createdAt)}
+                        </span>
                       </div>
-                      <p style={{ margin: 0, fontSize: 11.5, color: "#4a4359" }}>
-                        {act.actorName || act.performedByRole?.replace(/_/g, " ")} — {act.description}
+                      <p style={{ margin: "0 0 6px", fontSize: 12.5, color: "#4a4359" }}>
+                        {act.complaintId} ({act.title}) — {act.description}
                       </p>
+                      {act.complaintObjectId && (
+                        <button
+                          type="button"
+                          className="admin-secondary-btn admin-btn-sm"
+                          style={{ minHeight: 30, padding: "0 10px", fontSize: 11.5 }}
+                          onClick={() => openComplaintDetail(act.complaintObjectId)}
+                        >
+                          Inspect Complaint
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -840,11 +1007,30 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
         <section className="admin-page-card">
           <div className="admin-section-heading">
             <div>
-              <h3>Complaints</h3>
+              <h3>Complaint Management</h3>
               <p>
-                Verify, route, assign, prioritize, and monitor grievances across all departments.
+                Verify submissions, confirm category &amp; AI routing, assign departments, and monitor SLA resolution.
               </p>
             </div>
+            {(complaintFilters.overdue ||
+              complaintFilters.dueSoon ||
+              complaintFilters.pendingVerification ||
+              complaintFilters.awaitingAssignment ||
+              complaintFilters.status !== "All" ||
+              complaintFilters.department !== "All" ||
+              complaintFilters.search) && (
+              <button
+                type="button"
+                className="admin-secondary-btn admin-btn-sm"
+                onClick={() => openFilteredComplaints({})}
+              >
+                Clear All Filters
+              </button>
+            )}
+          </div>
+
+          <div className="admin-workflow-guide">
+            <strong>Complaint Workflow:</strong> 1. Citizen submits &rarr; 2. Admin verifies details &amp; confirms category &rarr; 3. Admin assigns department/officer &amp; SLA &rarr; 4. Officer resolves &amp; closes.
           </div>
 
           {complaintsError && (
@@ -1054,19 +1240,22 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {complaints.map((c) => (
+                    {complaints.map((c) => {
+                      const rec = getAdminRecommendedAction(c);
+                      const sla = formatRemainingSla(c.dueDate, c.status);
+                      return (
                       <tr key={c._id}>
                         <td><strong>{c.complaintId}</strong></td>
                         <td>
                           <strong>{c.title}</strong>
-                          <div style={{ fontSize: 11, color: "#89839b" }}>
+                          <div style={{ fontSize: 12, color: "#6f6785" }}>
                             {c.category} · {c.location?.address}
                           </div>
                         </td>
                         <td>{c.citizen?.name || "Citizen"}</td>
                         <td>
                           <div>{c.assignedDepartment}</div>
-                          <small style={{ color: "#89839b" }}>
+                          <small style={{ color: "#6f6785" }}>
                             {c.assignedOfficer?.name || "Unassigned"}
                           </small>
                         </td>
@@ -1076,8 +1265,8 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
                             {c.status}
                           </span>
                           {isComplaintOverdue(c) && (
-                            <div style={{ color: "#b93333", fontSize: 10, fontWeight: 700 }}>
-                              Overdue
+                            <div style={{ color: "#b93333", fontSize: 11.5, fontWeight: 700, marginTop: 3 }}>
+                              {sla.label}
                             </div>
                           )}
                         </td>
@@ -1085,13 +1274,14 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
                         <td>
                           <button
                             className="admin-primary-btn admin-btn-sm"
-                            onClick={() => openComplaintDetail(c._id)}
+                            onClick={() => openComplaintDetail(c._id, rec.panel)}
                           >
-                            Manage
+                            {rec.label}
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1135,6 +1325,29 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
     if (activePage === "Authorities") {
       return (
         <>
+          <section className="admin-kpi-grid" style={{ marginBottom: 18 }}>
+            <div className="admin-kpi-card">
+              <span>Registered Authorities</span>
+              <strong>{stats.totalAuthorities ?? authoritiesList.length}</strong>
+              <small>{stats.activeAuthorities ?? 0} active officer accounts</small>
+            </div>
+            <div className="admin-kpi-card">
+              <span>Pending Invitations</span>
+              <strong>{stats.pendingInvitesCount ?? 0}</strong>
+              <small>Unaccepted onboarding links awaiting signup</small>
+            </div>
+            <div className="admin-kpi-card">
+              <span>Active Departments</span>
+              <strong>{stats.totalDepartments ?? departments.filter((d) => d.isActive).length}</strong>
+              <small>Civic departments configured for routing</small>
+            </div>
+            <div className="admin-kpi-card">
+              <span>Departments Handling Cases</span>
+              <strong>{stats.departmentsWithComplaintsCount ?? 0}</strong>
+              <small>Departments with assigned citizen grievances</small>
+            </div>
+          </section>
+
           <div className="nx-subtabs" role="tablist" aria-label="Authority management sections">
             <button
               type="button"
@@ -1166,7 +1379,23 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
             >
               <Mail size={15} /> Invitation History
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authorityTab === "contacts"}
+              className={`nx-subtab ${authorityTab === "contacts" ? "active" : ""}`}
+              onClick={() => setAuthorityTab("contacts")}
+            >
+              <Phone size={15} /> Official Contacts
+            </button>
           </div>
+
+          {authorityTab === "contacts" && (
+            <AdminContactsSection
+              departments={departments}
+              onDataChanged={loadOverview}
+            />
+          )}
 
           {authorityTab === "directory" && (
             <AdminAuthoritySection
@@ -1518,6 +1747,10 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
       );
     }
 
+    if (activePage === "Reward Vouchers") {
+      return <AdminVouchersSection />;
+    }
+
     if (activePage === "Notifications") {
       return (
         <NotificationCenterPanel
@@ -1808,7 +2041,11 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
         complaint={selectedComplaint}
         authorities={authoritiesList}
         departments={departments}
-        onClose={() => setSelectedComplaint(null)}
+        initialPanel={modalInitialPanel}
+        onClose={() => {
+          setSelectedComplaint(null);
+          setModalInitialPanel("");
+        }}
         onUpdated={async (updated) => {
           setSelectedComplaint(updated);
           await Promise.all([loadOverview(), loadComplaints()]);

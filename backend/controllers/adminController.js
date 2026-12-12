@@ -2,6 +2,9 @@ const Complaint = require("../models/Complaint");
 const User = require("../models/User");
 const Department = require("../models/Department");
 const AuthorityInvite = require("../models/AuthorityInvite");
+const AuthorityContact = require("../models/AuthorityContact");
+const Voucher = require("../models/Voucher");
+const { adminReviewVoucher } = require("../utils/rewardService");
 const { ensureDefaultDepartments } = require("../utils/departmentDefaults");
 const {
   ALLOWED_CATEGORIES,
@@ -128,6 +131,32 @@ const getAdminOverview = async (req, res) => {
     await ensureDefaultDepartments();
     const now = new Date();
 
+    const dueSoonCutoff = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const pendingVerificationStatuses = [
+      "Submitted",
+      "Under Review",
+      "Under Verification",
+      "Reopened",
+    ];
+    const overdueMatch = {
+      dueDate: { $ne: null, $lt: now },
+      status: { $nin: CLOSED_STATUSES },
+    };
+    const dueSoonMatch = {
+      dueDate: { $ne: null, $gte: now, $lte: dueSoonCutoff },
+      status: { $nin: CLOSED_STATUSES },
+    };
+    const awaitingAssignmentMatch = {
+      status: { $nin: CLOSED_STATUSES },
+      $or: [
+        { status: "Verified" },
+        {
+          status: { $nin: [...pendingVerificationStatuses, ...CLOSED_STATUSES] },
+          assignedOfficer: null,
+        },
+      ],
+    };
+
     const [
       totalCitizens,
       totalAuthorities,
@@ -137,13 +166,21 @@ const getAdminOverview = async (req, res) => {
       totalComplaints,
       pendingComplaints,
       underVerificationComplaints,
+      pendingVerificationCount,
+      awaitingAssignmentCount,
       assignedComplaints,
       inProgressComplaints,
       resolvedComplaints,
       rejectedComplaints,
       escalatedComplaints,
       overdueComplaints,
+      dueSoonCount,
       recentComplaints,
+      overdueQueue,
+      dueSoonQueue,
+      escalatedQueue,
+      pendingVerificationQueue,
+      awaitingAssignmentQueue,
       recentAuthorityActivity,
       statusDistribution,
       departmentDistribution,
@@ -158,6 +195,8 @@ const getAdminOverview = async (req, res) => {
       Complaint.countDocuments({
         status: { $in: ["Under Review", "Under Verification", "Verified"] },
       }),
+      Complaint.countDocuments({ status: { $in: pendingVerificationStatuses } }),
+      Complaint.countDocuments(awaitingAssignmentMatch),
       Complaint.countDocuments({ status: "Assigned" }),
       Complaint.countDocuments({
         status: { $in: ["In Progress", "Resolution Submitted", "Reopened"] },
@@ -165,12 +204,29 @@ const getAdminOverview = async (req, res) => {
       Complaint.countDocuments({ status: { $in: RESOLVED_STATUSES } }),
       Complaint.countDocuments({ status: "Rejected" }),
       Complaint.countDocuments({ status: "Escalated" }),
-      Complaint.countDocuments({
-        dueDate: { $ne: null, $lt: now },
-        status: { $nin: CLOSED_STATUSES },
-      }),
+      Complaint.countDocuments(overdueMatch),
+      Complaint.countDocuments(dueSoonMatch),
       populateAdminComplaint(
         Complaint.find({}).sort({ createdAt: -1 }).limit(6)
+      ),
+      populateAdminComplaint(
+        Complaint.find(overdueMatch).sort({ dueDate: 1 }).limit(10)
+      ),
+      populateAdminComplaint(
+        Complaint.find(dueSoonMatch).sort({ dueDate: 1 }).limit(10)
+      ),
+      populateAdminComplaint(
+        Complaint.find({ status: "Escalated" }).sort({ updatedAt: -1 }).limit(10)
+      ),
+      populateAdminComplaint(
+        Complaint.find({ status: { $in: pendingVerificationStatuses } })
+          .sort({ createdAt: -1 })
+          .limit(10)
+      ),
+      populateAdminComplaint(
+        Complaint.find(awaitingAssignmentMatch)
+          .sort({ createdAt: -1 })
+          .limit(10)
       ),
       Complaint.aggregate([
         { $unwind: "$timeline" },
@@ -225,23 +281,70 @@ const getAdminOverview = async (req, res) => {
       ]),
     ]);
 
+    const actionById = new Map();
+    [
+      ...escalatedQueue,
+      ...overdueQueue,
+      ...pendingVerificationQueue,
+      ...awaitingAssignmentQueue,
+    ].forEach((c) => {
+      if (c && !actionById.has(String(c._id))) {
+        actionById.set(String(c._id), c);
+      }
+    });
+
+    const scoreActionPriority = (c) => {
+      if (c.status === "Escalated") return 1;
+      if (c.dueDate && new Date(c.dueDate) < now) return 2;
+      if (pendingVerificationStatuses.includes(c.status)) return 3;
+      if (c.status === "Verified" || !c.assignedOfficer) return 4;
+      return 5;
+    };
+
+    const actionRequiredQueue = Array.from(actionById.values())
+      .sort((a, b) => {
+        const diff = scoreActionPriority(a) - scoreActionPriority(b);
+        if (diff !== 0) return diff;
+        return new Date(b.createdAt) - new Date(a.createdAt);
+      })
+      .slice(0, 12);
+
+    const departmentsWithComplaintsCount = departmentDistribution.filter(
+      (d) => d._id && d.total > 0
+    ).length;
+
     return res.status(200).json({
       success: true,
+      serverTime: now.toISOString(),
       stats: {
         totalCitizens,
         totalAuthorities,
         activeAuthorities,
         pendingInvitesCount,
         totalDepartments,
+        departmentsWithComplaintsCount,
         totalComplaints,
         pendingComplaints,
         underVerificationComplaints,
+        pendingVerificationCount,
+        awaitingAssignmentCount,
         assignedComplaints,
         inProgressComplaints,
+        activeInProgressCount: assignedComplaints + inProgressComplaints,
         resolvedComplaints,
         rejectedComplaints,
         escalatedComplaints,
         overdueComplaints,
+        dueSoonCount,
+      },
+      actionRequiredQueue,
+      slaMonitoring: {
+        overdueCount: overdueComplaints,
+        dueSoonCount,
+        escalatedCount: escalatedComplaints,
+        overdueQueue,
+        dueSoonQueue,
+        escalatedQueue,
       },
       recentComplaints,
       recentAuthorityActivity,
@@ -324,6 +427,37 @@ const listAdminComplaints = async (req, res) => {
       conditions.push({
         dueDate: { $ne: null, $lt: new Date() },
         status: { $nin: CLOSED_STATUSES },
+      });
+    }
+
+    if (req.query.dueSoon === "true") {
+      const now = new Date();
+      conditions.push({
+        dueDate: {
+          $ne: null,
+          $gte: now,
+          $lte: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+        },
+        status: { $nin: CLOSED_STATUSES },
+      });
+    }
+
+    if (req.query.pendingVerification === "true") {
+      conditions.push({
+        status: { $in: ["Submitted", "Under Review", "Under Verification", "Reopened"] },
+      });
+    }
+
+    if (req.query.awaitingAssignment === "true") {
+      conditions.push({
+        status: { $nin: CLOSED_STATUSES },
+        $or: [
+          { status: "Verified" },
+          {
+            status: { $nin: ["Submitted", "Under Review", "Under Verification", "Reopened", ...CLOSED_STATUSES] },
+            assignedOfficer: null,
+          },
+        ],
       });
     }
 
@@ -1711,6 +1845,304 @@ const recommendAdminComplaintRouting = async (req, res) => {
   }
 };
 
+// ============================================================================
+// VERIFIED AUTHORITY CONTACTS MANAGEMENT
+// ============================================================================
+
+const listAdminAuthorityContacts = async (req, res) => {
+  try {
+    const query = {};
+    const dept = asCleanString(req.query.department);
+    const search = asCleanString(req.query.search);
+    const verificationStatus = asCleanString(req.query.verificationStatus);
+
+    if (dept && dept !== "All") {
+      query.department = buildExactInsensitiveRegex(dept);
+    }
+    if (verificationStatus && ["verified", "pending", "unverified"].includes(verificationStatus)) {
+      query.verificationStatus = verificationStatus;
+    }
+    if (search) {
+      const rx = buildContainsInsensitiveRegex(search);
+      query.$or = [
+        { name: rx },
+        { designation: rx },
+        { email: rx },
+        { ward: rx },
+        { locality: rx },
+        { administrativeArea: rx },
+      ];
+    }
+
+    const contacts = await AuthorityContact.find(query)
+      .populate("verifiedBy", "name email")
+      .populate("linkedOfficer", "name email role")
+      .sort({ department: 1, administrativeArea: 1, name: 1 })
+      .lean();
+
+    return res.status(200).json({ success: true, contacts });
+  } catch (error) {
+    console.error("List authority contacts error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to load authority contacts.",
+    });
+  }
+};
+
+const createAdminAuthorityContact = async (req, res) => {
+  try {
+    const {
+      name,
+      designation,
+      department,
+      phone,
+      email,
+      ward,
+      locality,
+      administrativeArea,
+      latitude,
+      longitude,
+      verificationStatus,
+      isActive,
+    } = req.body || {};
+
+    const cleanName = asCleanString(name);
+    const cleanDesignation = asCleanString(designation);
+    const cleanDept = asCleanString(department);
+    const cleanPhone = asCleanString(phone);
+    const cleanEmail = asCleanString(email).toLowerCase();
+    const cleanArea = asCleanString(administrativeArea);
+
+    if (!cleanName || !cleanDesignation || !cleanDept || !cleanArea) {
+      return res.status(400).json({
+        success: false,
+        message: "Name, designation, department, and jurisdiction are required.",
+      });
+    }
+
+    if (!cleanPhone && !cleanEmail) {
+      return res.status(400).json({
+        success: false,
+        message: "Provide at least an official phone number or an official email address.",
+      });
+    }
+
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ success: false, message: "Enter a valid official email address." });
+    }
+    if (cleanPhone && !/^[+\d][\d\s-]{2,20}$/.test(cleanPhone)) {
+      return res.status(400).json({ success: false, message: "Enter a valid phone or helpline number." });
+    }
+
+    const parsedLat = latitude !== undefined && latitude !== "" && latitude !== null ? Number(latitude) : null;
+    const parsedLng = longitude !== undefined && longitude !== "" && longitude !== null ? Number(longitude) : null;
+
+    const statusVal = ["verified", "pending", "unverified"].includes(verificationStatus)
+      ? verificationStatus
+      : "verified";
+
+    const contact = await AuthorityContact.create({
+      name: cleanName.slice(0, 120),
+      designation: cleanDesignation.slice(0, 120),
+      department: cleanDept.slice(0, 120),
+      phone: cleanPhone.slice(0, 25),
+      email: cleanEmail.slice(0, 180),
+      ward: asCleanString(ward).slice(0, 120),
+      locality: asCleanString(locality).slice(0, 150),
+      administrativeArea: cleanArea.slice(0, 150),
+      coordinates: {
+        latitude: Number.isFinite(parsedLat) ? parsedLat : null,
+        longitude: Number.isFinite(parsedLng) ? parsedLng : null,
+      },
+      isActive: isActive !== false,
+      verificationStatus: statusVal,
+      verifiedBy: statusVal === "verified" ? req.user._id : null,
+      verifiedAt: statusVal === "verified" ? new Date() : null,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Verified authority contact saved.",
+      contact,
+    });
+  } catch (error) {
+    console.error("Create authority contact error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to create authority contact.",
+    });
+  }
+};
+
+const updateAdminAuthorityContact = async (req, res) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid contact ID." });
+    }
+
+    const contact = await AuthorityContact.findById(req.params.id);
+    if (!contact) {
+      return res.status(404).json({ success: false, message: "Authority contact not found." });
+    }
+
+    const {
+      name,
+      designation,
+      department,
+      phone,
+      email,
+      ward,
+      locality,
+      administrativeArea,
+      latitude,
+      longitude,
+      verificationStatus,
+      isActive,
+    } = req.body || {};
+
+    if (name !== undefined && asCleanString(name)) contact.name = asCleanString(name).slice(0, 120);
+    if (designation !== undefined && asCleanString(designation)) contact.designation = asCleanString(designation).slice(0, 120);
+    if (department !== undefined && asCleanString(department)) contact.department = asCleanString(department).slice(0, 120);
+    if (phone !== undefined) {
+      const cleanPhone = asCleanString(phone);
+      if (cleanPhone && !/^[+\d][\d\s-]{2,20}$/.test(cleanPhone)) {
+        return res.status(400).json({ success: false, message: "Invalid phone or helpline number." });
+      }
+      contact.phone = cleanPhone.slice(0, 25);
+    }
+    if (email !== undefined) {
+      const cleanEmail = asCleanString(email).toLowerCase();
+      if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return res.status(400).json({ success: false, message: "Invalid email address." });
+      }
+      contact.email = cleanEmail.slice(0, 180);
+    }
+    if (!contact.phone && !contact.email) {
+      return res.status(400).json({
+        success: false,
+        message: "Contact must keep at least a phone number or an email address.",
+      });
+    }
+    if (ward !== undefined) contact.ward = asCleanString(ward).slice(0, 120);
+    if (locality !== undefined) contact.locality = asCleanString(locality).slice(0, 150);
+    if (administrativeArea !== undefined && asCleanString(administrativeArea)) {
+      contact.administrativeArea = asCleanString(administrativeArea).slice(0, 150);
+    }
+    if (latitude !== undefined || longitude !== undefined) {
+      const pLat = latitude !== "" && latitude !== null ? Number(latitude) : null;
+      const pLng = longitude !== "" && longitude !== null ? Number(longitude) : null;
+      contact.coordinates = {
+        latitude: Number.isFinite(pLat) ? pLat : null,
+        longitude: Number.isFinite(pLng) ? pLng : null,
+      };
+    }
+    if (typeof isActive === "boolean") contact.isActive = isActive;
+    if (verificationStatus && ["verified", "pending", "unverified"].includes(verificationStatus)) {
+      contact.verificationStatus = verificationStatus;
+      if (verificationStatus === "verified") {
+        contact.verifiedBy = req.user._id;
+        contact.verifiedAt = new Date();
+      } else {
+        contact.verifiedBy = null;
+        contact.verifiedAt = null;
+      }
+    }
+
+    await contact.save();
+    return res.status(200).json({
+      success: true,
+      message: "Authority contact updated.",
+      contact,
+    });
+  } catch (error) {
+    console.error("Update authority contact error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to update authority contact.",
+    });
+  }
+};
+
+const toggleAdminAuthorityContactStatus = async (req, res) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid contact ID." });
+    }
+    const contact = await AuthorityContact.findById(req.params.id);
+    if (!contact) {
+      return res.status(404).json({ success: false, message: "Authority contact not found." });
+    }
+    contact.isActive = !contact.isActive;
+    await contact.save();
+    return res.status(200).json({
+      success: true,
+      message: `Authority contact ${contact.isActive ? "activated" : "deactivated"}.`,
+      contact,
+    });
+  } catch (error) {
+    console.error("Toggle authority contact error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to toggle authority contact status.",
+    });
+  }
+};
+
+// ============================================================================
+// CITIZEN REWARD VOUCHER APPROVAL
+// ============================================================================
+
+const listAdminVouchers = async (req, res) => {
+  try {
+    const vouchers = await Voucher.find({})
+      .populate("citizen", "name email rewardPoints")
+      .populate("reviewedBy", "name role")
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+    return res.status(200).json({ success: true, vouchers });
+  } catch (error) {
+    console.error("List admin vouchers error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to load reward voucher requests.",
+    });
+  }
+};
+
+const reviewAdminVoucher = async (req, res) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid voucher ID." });
+    }
+    const { decision, adminNote } = req.body || {};
+    const result = await adminReviewVoucher({
+      voucherId: req.params.id,
+      adminId: req.user._id,
+      decision,
+      adminNote,
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({
+        success: false,
+        message: result.message,
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      message: result.message,
+      voucher: result.voucher,
+    });
+  } catch (error) {
+    console.error("Review admin voucher error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to review voucher request.",
+    });
+  }
+};
+
 module.exports = {
   getAdminOverview,
   listAdminComplaints,
@@ -1730,4 +2162,10 @@ module.exports = {
   createAdminDepartment,
   updateAdminDepartment,
   toggleAdminDepartmentStatus,
+  listAdminAuthorityContacts,
+  createAdminAuthorityContact,
+  updateAdminAuthorityContact,
+  toggleAdminAuthorityContactStatus,
+  listAdminVouchers,
+  reviewAdminVoucher,
 };

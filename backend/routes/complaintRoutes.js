@@ -14,6 +14,9 @@ const {
   analyzeComplaintDraft,
   getActiveDepartmentsForCitizen,
   reverseGeocodeCoordinates,
+  lookupNearestAuthorityContact,
+  getMyRewards,
+  requestMyVoucher,
 } = require("../controllers/complaintController");
 
 const protect = require("../middleware/authMiddleware");
@@ -35,6 +38,9 @@ router.get("/departments/active", getActiveDepartmentsForCitizen);
 // Reverse geocode GPS/map pin coordinates to a readable street address & locality
 router.get("/geocode/reverse", reverseGeocodeCoordinates);
 
+// Lookup nearest verified lower-level authority contact
+router.get("/authority-contact/lookup", lookupNearestAuthorityContact);
+
 // AI complaint analysis & duplicate check (available to citizens and review roles)
 router.post(
   "/ai/analyze",
@@ -47,6 +53,10 @@ router.use(requireRole("citizen"));
 
 // GET /api/complaints/overview
 router.get("/overview", getCitizenOverview);
+
+// Citizen Rewards endpoints
+router.get("/rewards/summary", getMyRewards);
+router.post("/rewards/request-voucher", requestMyVoucher);
 
 // POST /api/complaints (supports JSON or multipart/form-data with evidence files)
 router.post("/", handleEvidenceUpload, createComplaint);

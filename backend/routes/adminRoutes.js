@@ -23,6 +23,12 @@ const {
   createAdminDepartment,
   updateAdminDepartment,
   toggleAdminDepartmentStatus,
+  listAdminAuthorityContacts,
+  createAdminAuthorityContact,
+  updateAdminAuthorityContact,
+  toggleAdminAuthorityContactStatus,
+  listAdminVouchers,
+  reviewAdminVoucher,
 } = require("../controllers/adminController");
 
 router.use(protect);
@@ -53,5 +59,15 @@ router.get("/departments", listAdminDepartments);
 router.post("/departments", createAdminDepartment);
 router.patch("/departments/:id", updateAdminDepartment);
 router.patch("/departments/:id/status", toggleAdminDepartmentStatus);
+
+// Verified Authority Contact Directory
+router.get("/authority-contacts", listAdminAuthorityContacts);
+router.post("/authority-contacts", createAdminAuthorityContact);
+router.patch("/authority-contacts/:id", updateAdminAuthorityContact);
+router.patch("/authority-contacts/:id/status", toggleAdminAuthorityContactStatus);
+
+// Citizen Reward Voucher Approval
+router.get("/vouchers", listAdminVouchers);
+router.patch("/vouchers/:id/review", reviewAdminVoucher);
 
 module.exports = router;

@@ -79,6 +79,28 @@ const complaintSchema = new mongoose.Schema(
       index: true,
     },
 
+    complainantContact: {
+      name: {
+        type: String,
+        trim: true,
+        default: "",
+        maxlength: 120,
+      },
+      email: {
+        type: String,
+        lowercase: true,
+        trim: true,
+        default: "",
+        maxlength: 180,
+      },
+      phone: {
+        type: String,
+        trim: true,
+        default: "",
+        maxlength: 25,
+      },
+    },
+
     title: {
       type: String,
       required: true,
@@ -376,6 +398,48 @@ const complaintSchema = new mongoose.Schema(
       type: Number,
       default: 0,
       min: 0,
+    },
+
+    escalationHistory: [
+      {
+        level: { type: Number, required: true },
+        reason: { type: String, trim: true, default: "" },
+        previousAuthority: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          default: null,
+        },
+        previousAuthorityName: { type: String, trim: true, default: "" },
+        previousAuthorityRole: { type: String, trim: true, default: "" },
+        newAuthority: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          default: null,
+        },
+        newAuthorityName: { type: String, trim: true, default: "" },
+        newAuthorityRole: { type: String, trim: true, default: "" },
+        escalatedAt: { type: Date, default: Date.now },
+        triggeredBy: { type: String, trim: true, default: "system" },
+      },
+    ],
+
+    directContactLog: {
+      contactedVia: { type: String, enum: ["", "call", "email"], default: "" },
+      authorityName: { type: String, trim: true, default: "" },
+      authorityDesignation: { type: String, trim: true, default: "" },
+      authorityEmail: { type: String, trim: true, default: "" },
+      authorityPhone: { type: String, trim: true, default: "" },
+      contactedAt: { type: Date, default: null },
+    },
+
+    rewardAwarded: {
+      type: Boolean,
+      default: false,
+    },
+
+    rewardAwardedAt: {
+      type: Date,
+      default: null,
     },
 
     upvotes: [

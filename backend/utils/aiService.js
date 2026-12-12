@@ -98,6 +98,8 @@ const haversineDistanceKm = (lat1, lon1, lat2, lon2) => {
 
 const sanitizeForPrompt = (value, maxLen = 600) =>
   String(value || "")
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]")
+    .replace(/(?:\+?\d[\d\s()-]{8,16}\d)/g, "[REDACTED_PHONE]")
     .replace(/[\r\n\t]+/g, " ")
     .replace(/[<>`]/g, "")
     .trim()

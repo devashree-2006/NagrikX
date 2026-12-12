@@ -341,18 +341,20 @@ function ReportsAnalyticsPanel({
           <small>On-time SLA tracking</small>
         </div>
         <div className="analytics-kpi">
-          <span>Escalations (L1 / L2 / L3)</span>
+          <span>Escalations by Tier</span>
           <strong>
             {s.escalatedLevel1 ?? 0} / {s.escalatedLevel2 ?? 0} / {s.escalatedLevel3 ?? 0}
           </strong>
-          <small>{s.escalated ?? 0} currently escalated</small>
+          <small>
+            Senior Officer / District / Admin ({s.escalated ?? 0} currently escalated)
+          </small>
         </div>
       </section>
 
       <div className="analytics-grid-2">
         <TrendLineChart
-          title="Submission & Resolution Trends"
-          subtitle={`Grouped by ${report?.meta?.granularity || "day"}`}
+          title="Complaint Volume & Resolution Performance"
+          subtitle={`Submitted vs. resolved complaints by ${report?.meta?.granularity || "day"}`}
           data={trends}
           series={[
             { key: "submitted", label: "Submitted", color: "#6B4FD1" },
@@ -361,19 +363,19 @@ function ReportsAnalyticsPanel({
         />
         <TrendLineChart
           title="SLA Compliance & Escalation Trends"
-          subtitle="On-time SLA vs escalated and overdue counts"
+          subtitle="Tracks on-time completions against escalated and overdue cases"
           data={trends}
           series={[
-            { key: "slaCompliant", label: "SLA Compliant", color: "#248CE7" },
+            { key: "slaCompliant", label: "Resolved Within SLA", color: "#248CE7" },
             { key: "escalated", label: "Escalated", color: "#D97706" },
-            { key: "overdue", label: "Overdue", color: "#C83E3E" },
+            { key: "overdue", label: "Past SLA Deadline", color: "#C83E3E" },
           ]}
         />
       </div>
 
       <div className="analytics-grid-2">
         <HorizontalBarChart
-          title="Distribution by Status"
+          title="Complaints by Status"
           rows={(report?.byStatus || []).map((r) => ({
             label: r._id,
             value: r.count,
@@ -388,7 +390,7 @@ function ReportsAnalyticsPanel({
           }))}
         />
         <HorizontalBarChart
-          title="Department-Wise Distribution"
+          title="Complaints by Department"
           rows={(report?.byDepartment || []).map((r) => ({
             label: r.department,
             value: r.total,
@@ -396,7 +398,7 @@ function ReportsAnalyticsPanel({
           }))}
         />
         <HorizontalBarChart
-          title="Escalation Levels"
+          title="Escalation Tier Breakdown"
           rows={(report?.escalationLevels || []).map((r) => ({
             label: r._id,
             value: r.count,

@@ -15,6 +15,7 @@ const {
   findActiveAdmins,
 } = require("../utils/notificationService");
 const { sendCsvDownload } = require("../utils/csvHelper");
+const { awardPointForResolvedComplaint } = require("../utils/rewardService");
 const {
   isValidObjectId,
   asCleanString,
@@ -1123,6 +1124,7 @@ const reviewSeniorResolution = async (req, res) => {
 
     await complaint.save();
     if (decision === "approve") {
+      await awardPointForResolvedComplaint(complaint);
       await createAndDispatchNotification({
         recipientId: complaint.citizen?._id || complaint.citizen,
         complaint,
@@ -1940,6 +1942,7 @@ const districtComplaintAction = async (req, res) => {
     });
 
     await complaint.save();
+    await awardPointForResolvedComplaint(complaint);
     await createAndDispatchNotification({
       recipientId: complaint.citizen?._id || complaint.citizen,
       complaint,

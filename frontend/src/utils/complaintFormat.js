@@ -115,3 +115,114 @@ export const getCitizenGuidance = (complaint) => {
     ...entry,
   };
 };
+
+export const formatRoleLabel = (role) => {
+  const map = {
+    admin: "Platform Administrator",
+    district_authority: "District Authority",
+    senior_officer: "Senior Officer",
+    field_officer: "Field Officer",
+    officer: "Assigned Officer",
+    citizen: "Citizen",
+    system: "Automated SLA Monitor",
+  };
+  return map[role] || String(role || "Staff").replace(/_/g, " ");
+};
+
+export const formatReadableActivityAction = (action) => {
+  const raw = String(action || "").trim();
+  const map = {
+    "Complaint Submitted": "Submitted a new grievance",
+    "Complaint Verified": "Verified grievance details",
+    "Complaint Rejected": "Rejected invalid complaint",
+    "Complaint Assigned": "Assigned complaint to department/officer",
+    "Priority Updated": "Updated priority or SLA deadline",
+    "Complaint Escalated": "Escalated complaint for urgent action",
+    "Assignment Accepted": "Accepted field assignment",
+    "Progress Updated": "Added field progress update",
+    "Information Requested": "Requested additional details from citizen",
+    "Citizen Info Response": "Citizen replied with additional details",
+    "Resolution Submitted": "Submitted completion report for approval",
+    "Resolution Approved": "Approved resolution and closed case",
+    "Resolution Returned": "Returned resolution for rework",
+    "Complaint Reopened": "Reopened complaint for follow-up",
+    "SLA Auto-Escalated": "Escalated automatically due to SLA breach",
+  };
+  return map[raw] || raw || "Updated complaint";
+};
+
+export const formatRemainingSla = (dueDate, status) => {
+  if (["Verified Resolved", "Resolved", "Rejected"].includes(status)) {
+    return { state: "closed", label: "Completed" };
+  }
+  if (!dueDate) {
+    return { state: "none", label: "No SLA target set" };
+  }
+  const dueMs = new Date(dueDate).getTime();
+  if (Number.isNaN(dueMs)) {
+    return { state: "none", label: "No SLA target set" };
+  }
+  const diffMs = dueMs - Date.now();
+  const absHours = Math.max(1, Math.round(Math.abs(diffMs) / (60 * 60 * 1000)));
+  const formatSpan = (hrs) => {
+    if (hrs < 24) return `${hrs}h`;
+    const days = Math.floor(hrs / 24);
+    const remH = hrs % 24;
+    return remH > 0 ? `${days}d ${remH}h` : `${days}d`;
+  };
+
+  if (diffMs < 0) {
+    return { state: "overdue", label: `Overdue by ${formatSpan(absHours)}` };
+  }
+  if (diffMs <= 24 * 60 * 60 * 1000) {
+    return { state: "due_soon", label: `Due in ${formatSpan(absHours)}` };
+  }
+  return { state: "on_track", label: `${formatSpan(absHours)} remaining` };
+};
+
+export const getAdminRecommendedAction = (complaint) => {
+  if (!complaint) {
+    return {
+      label: "Inspect Complaint",
+      panel: "",
+      guidance: "Review complaint details.",
+    };
+  }
+  if (complaint.status === "Escalated") {
+    return {
+      label: "Review Escalation",
+      panel: "assign",
+      guidance: "Escalated grievance needs supervisor/district reassignment or priority action.",
+    };
+  }
+  if (
+    ["Submitted", "Under Review", "Under Verification", "Reopened"].includes(
+      complaint.status
+    )
+  ) {
+    return {
+      label: "Verify Complaint",
+      panel: "verify",
+      guidance: "Confirm category, check AI routing, and approve before officer dispatch.",
+    };
+  }
+  if (complaint.status === "Verified" || !complaint.assignedOfficer) {
+    return {
+      label: "Assign Department",
+      panel: "assign",
+      guidance: "Assign a responsible department and officer so field work can begin.",
+    };
+  }
+  if (isComplaintOverdue(complaint)) {
+    return {
+      label: "Review Escalation",
+      panel: "priority",
+      guidance: "Target SLA deadline passed. Reassign officer, adjust SLA, or escalate.",
+    };
+  }
+  return {
+    label: "Inspect Complaint",
+    panel: "",
+    guidance: "Monitor ongoing departmental progress and status timeline.",
+  };
+};
