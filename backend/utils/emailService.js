@@ -57,7 +57,7 @@ const sendAuthorityInviteEmail = async ({ email, name, role, token }) => {
     throw new Error("Brevo email configuration is incomplete.");
   }
 
-  const invitationLink = `${frontendUrl.replace(/\/$/, "")}/accept-authority-invite?token=${encodeURIComponent(token)}`;
+  const invitationLink = `${frontendUrl.replace(/\/$/, "")}/#/accept-authority-invite?token=${encodeURIComponent(token)}`;
 
   return sendBrevoEmail({
     toEmail: email,

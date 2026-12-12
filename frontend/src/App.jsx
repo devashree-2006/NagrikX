@@ -101,6 +101,14 @@ const normalizePath = (rawPath) => {
   return clean || "/";
 };
 
+const getActiveRoute = () => {
+  const hash = String(window.location.hash || "");
+  if (hash.startsWith("#/")) {
+    return normalizePath(hash.slice(1).split("?")[0]);
+  }
+  return normalizePath(window.location.pathname);
+};
+
 const getDashboardPathForRole = (role) => {
   if (role === "admin") return "/admin-dashboard";
   if (role === "citizen") return "/citizen-dashboard";
@@ -116,27 +124,27 @@ function App() {
   const [trackingLoading, setTrackingLoading] = useState(false);
   const [trackingError, setTrackingError] = useState("");
   const [trackingResult, setTrackingResult] = useState(null);
-  const [currentPath, setCurrentPath] = useState(() =>
-    normalizePath(window.location.pathname)
-  );
+  const [currentPath, setCurrentPath] = useState(() => getActiveRoute());
   const [citizenInitialMode, setCitizenInitialMode] = useState("login");
   const isAuthorityInvitePage = currentPath === "/accept-authority-invite";
 
   const [currentUser, setCurrentUser] = useState(readStoredUser);
   const [restoringSession, setRestoringSession] = useState(
     Boolean(localStorage.getItem("nagrikx_token")) &&
-      normalizePath(window.location.pathname) !== "/accept-authority-invite"
+      getActiveRoute() !== "/accept-authority-invite"
   );
 
   useEscapeKey(menuOpen, () => setMenuOpen(false));
 
   const navigateTo = useCallback((targetPath, { replace = false } = {}) => {
     const clean = normalizePath(targetPath);
-    if (normalizePath(window.location.pathname) !== clean) {
+    const nextUrl = clean === "/" ? "/" : `/#${clean}`;
+    const currentFull = `${normalizePath(window.location.pathname)}${window.location.hash || ""}`;
+    if (currentFull !== nextUrl) {
       if (replace) {
-        window.history.replaceState({}, "", clean);
+        window.history.replaceState({}, "", nextUrl);
       } else {
-        window.history.pushState({}, "", clean);
+        window.history.pushState({}, "", nextUrl);
       }
     }
     setCurrentPath(clean);
@@ -145,11 +153,15 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const onPopState = () => {
-      setCurrentPath(normalizePath(window.location.pathname));
+    const syncRoute = () => {
+      setCurrentPath(getActiveRoute());
     };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
+    window.addEventListener("popstate", syncRoute);
+    window.addEventListener("hashchange", syncRoute);
+    return () => {
+      window.removeEventListener("popstate", syncRoute);
+      window.removeEventListener("hashchange", syncRoute);
+    };
   }, []);
 
   const handleLogout = useCallback(() => {
@@ -184,7 +196,7 @@ function App() {
         if (verifiedUser) {
           setCurrentUser(verifiedUser);
           localStorage.setItem("nagrikx_user", JSON.stringify(verifiedUser));
-          const activePath = normalizePath(window.location.pathname);
+          const activePath = getActiveRoute();
           if (
             (activePath === "/citizen-login" && verifiedUser.role === "citizen") ||
             (activePath === "/admin-login" && verifiedUser.role === "admin") ||
@@ -199,9 +211,12 @@ function App() {
           handleLogout();
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
-          handleLogout();
+          const status = err?.response?.status;
+          if (status === 401 || status === 403) {
+            handleLogout();
+          }
         }
       })
       .finally(() => {

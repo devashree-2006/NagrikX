@@ -4,8 +4,18 @@ import { ShieldCheck, LockKeyhole, Eye, EyeOff, ArrowLeft } from "lucide-react";
 import API from "./api/axios";
 import "./AcceptAuthorityInvite.css";
 
+function readInviteToken() {
+  const fromSearch = new URLSearchParams(window.location.search).get("token");
+  if (fromSearch) return fromSearch;
+  const hashParts = String(window.location.hash || "").split("?");
+  if (hashParts.length > 1) {
+    return new URLSearchParams(hashParts[1]).get("token");
+  }
+  return "";
+}
+
 function AcceptAuthorityInvite({ onBack }) {
-const token = new URLSearchParams(window.location.search).get("token");
+  const token = readInviteToken();
 
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
