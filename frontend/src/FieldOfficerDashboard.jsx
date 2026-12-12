@@ -308,10 +308,12 @@ function FieldOfficerDashboard({ user, onBack, onLogout, onUserUpdate }) {
             </div>
           </div>
 
-          <button className="ad-nav-btn" onClick={onBack}>
-            <LogOut size={17} />
-            <span>Back to Home</span>
-          </button>
+          {onLogout && (
+            <button className="ad-nav-btn" onClick={onLogout}>
+              <LogOut size={17} />
+              <span>Sign Out</span>
+            </button>
+          )}
         </div>
       </aside>
 

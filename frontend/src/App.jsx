@@ -252,13 +252,23 @@ function App() {
                 Go to My Dashboard
               </button>
             )}
-            <button
-              type="button"
-              className="button button-outline"
-              onClick={() => navigateTo("/")}
-            >
-              Back to Home
-            </button>
+            {currentUser ? (
+              <button
+                type="button"
+                className="button button-outline"
+                onClick={handleLogout}
+              >
+                Sign Out
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="button button-outline"
+                onClick={() => navigateTo("/")}
+              >
+                Back to Home
+              </button>
+            )}
           </div>
         </div>
       </div>

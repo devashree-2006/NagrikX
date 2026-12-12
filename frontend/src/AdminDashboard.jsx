@@ -80,7 +80,7 @@ const STATUS_BADGE = {
   Rejected: "ab-rejected",
 };
 
-function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
+function AdminDashboard({ user, onLogout, onUserUpdate }) {
   const [activePage, setActivePage] = useState("Overview");
   const [authorityTab, setAuthorityTab] = useState("directory");
   const [slaTab, setSlaTab] = useState("overdue");
@@ -1991,10 +1991,12 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
             </div>
           </div>
 
-          <button className="admin-nav-link" onClick={onBack}>
-            <LogOut size={18} />
-            <span>Back to Home</span>
-          </button>
+          {onLogout && (
+            <button className="admin-nav-link" onClick={onLogout}>
+              <LogOut size={18} />
+              <span>Sign Out</span>
+            </button>
+          )}
         </div>
       </aside>
 
