@@ -20,6 +20,8 @@ import {
   X,
 } from "lucide-react";
 import Auth from "./Auth";
+import CitizenLogin from "./CitizenLogin";
+import AdminLogin from "./AdminLogin";
 import { useState, useEffect, useCallback } from "react";
 import "./App.css";
 import API from "./api/axios";
@@ -94,31 +96,68 @@ function readStoredUser() {
   }
 }
 
+const normalizePath = (rawPath) => {
+  const clean = String(rawPath || "/").replace(/\/+$/, "");
+  return clean || "/";
+};
+
+const getDashboardPathForRole = (role) => {
+  if (role === "admin") return "/admin-dashboard";
+  if (role === "citizen") return "/citizen-dashboard";
+  if (role === "officer" || role === "field_officer") return "/officer-dashboard";
+  if (role === "senior_officer") return "/senior-dashboard";
+  if (role === "district_authority") return "/district-dashboard";
+  return "/";
+};
+
 function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [trackingId, setTrackingId] = useState("");
   const [trackingLoading, setTrackingLoading] = useState(false);
   const [trackingError, setTrackingError] = useState("");
   const [trackingResult, setTrackingResult] = useState(null);
-  const [showDashboard, setShowDashboard] = useState(false);
-  const [showAuth, setShowAuth] = useState(false);
-  const isAuthorityInvitePage =
-    window.location.pathname === "/accept-authority-invite";
+  const [currentPath, setCurrentPath] = useState(() =>
+    normalizePath(window.location.pathname)
+  );
+  const [citizenInitialMode, setCitizenInitialMode] = useState("login");
+  const isAuthorityInvitePage = currentPath === "/accept-authority-invite";
 
   const [currentUser, setCurrentUser] = useState(readStoredUser);
   const [restoringSession, setRestoringSession] = useState(
-    Boolean(localStorage.getItem("nagrikx_token")) && !isAuthorityInvitePage
+    Boolean(localStorage.getItem("nagrikx_token")) &&
+      normalizePath(window.location.pathname) !== "/accept-authority-invite"
   );
 
   useEscapeKey(menuOpen, () => setMenuOpen(false));
+
+  const navigateTo = useCallback((targetPath, { replace = false } = {}) => {
+    const clean = normalizePath(targetPath);
+    if (normalizePath(window.location.pathname) !== clean) {
+      if (replace) {
+        window.history.replaceState({}, "", clean);
+      } else {
+        window.history.pushState({}, "", clean);
+      }
+    }
+    setCurrentPath(clean);
+    setMenuOpen(false);
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setCurrentPath(normalizePath(window.location.pathname));
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   const handleLogout = useCallback(() => {
     localStorage.removeItem("nagrikx_token");
     localStorage.removeItem("nagrikx_user");
     setCurrentUser(null);
-    setShowDashboard(false);
-    setShowAuth(false);
-  }, []);
+    navigateTo("/", { replace: true });
+  }, [navigateTo]);
 
   const handleUserUpdate = useCallback((updatedUser) => {
     setCurrentUser(updatedUser);
@@ -145,7 +184,17 @@ function App() {
         if (verifiedUser) {
           setCurrentUser(verifiedUser);
           localStorage.setItem("nagrikx_user", JSON.stringify(verifiedUser));
-          setShowDashboard(true);
+          const activePath = normalizePath(window.location.pathname);
+          if (
+            (activePath === "/citizen-login" && verifiedUser.role === "citizen") ||
+            (activePath === "/admin-login" && verifiedUser.role === "admin") ||
+            (activePath === "/authority-login" &&
+              ["officer", "field_officer", "senior_officer", "district_authority"].includes(
+                verifiedUser.role
+              ))
+          ) {
+            navigateTo(getDashboardPathForRole(verifiedUser.role), { replace: true });
+          }
         } else {
           handleLogout();
         }
@@ -164,7 +213,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthorityInvitePage, handleLogout]);
+  }, [isAuthorityInvitePage, handleLogout, navigateTo]);
 
   if (isAuthorityInvitePage) {
     return (
@@ -184,88 +233,323 @@ function App() {
     );
   }
 
-  if (showAuth) {
-    return (
-      <Auth
-        onBack={() => setShowAuth(false)}
-        onAuthSuccess={(user) => {
-          setCurrentUser(user);
-          setShowAuth(false);
-          setShowDashboard(true);
-        }}
-      />
-    );
-  }
+  const renderBlockedScreen = (heading, message) => (
+    <div className="auth-page" role="alert">
+      <div className="auth-container">
+        <div className="auth-card" style={{ textAlign: "center" }}>
+          <div className="auth-heading">
+            <span className="auth-eyebrow">ACCESS RESTRICTED</span>
+            <h2>{heading}</h2>
+            <p>{message}</p>
+          </div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
+            {currentUser && getDashboardPathForRole(currentUser.role) !== "/" && (
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={() => navigateTo(getDashboardPathForRole(currentUser.role))}
+              >
+                Go to My Dashboard
+              </button>
+            )}
+            <button
+              type="button"
+              className="button button-outline"
+              onClick={() => navigateTo("/")}
+            >
+              Back to Home
+            </button>
+            {currentUser && (
+              <button
+                type="button"
+                className="button button-outline"
+                onClick={handleLogout}
+              >
+                Sign Out
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 
-  if (showDashboard) {
-    if (currentUser?.role === "admin") {
-      return (
-        <AdminDashboard
-          user={currentUser}
-          onBack={() => setShowDashboard(false)}
-          onLogout={handleLogout}
-          onUserUpdate={handleUserUpdate}
-        />
-      );
-    }
+  const openCitizenLogin = (mode = "login") => {
+    setCitizenInitialMode(mode);
+    navigateTo("/citizen-login");
+  };
 
+  const openAdminLogin = () => {
+    navigateTo("/admin-login");
+  };
+
+  const openAuthorityLogin = () => {
+    navigateTo("/authority-login");
+  };
+
+  if (currentPath === "/citizen-login") {
     if (currentUser?.role === "citizen") {
       return (
         <Dashboard
           user={currentUser}
-          onBack={() => setShowDashboard(false)}
+          onBack={() => navigateTo("/")}
           onLogout={handleLogout}
           onUserUpdate={handleUserUpdate}
         />
       );
     }
+    if (currentUser) {
+      return renderBlockedScreen(
+        "Citizen Login Only",
+        "You are currently signed in with a non-citizen account. Use your assigned dashboard or sign out before signing in as a citizen."
+      );
+    }
+    return (
+      <CitizenLogin
+        initialMode={citizenInitialMode}
+        onBack={() => navigateTo("/")}
+        onAuthSuccess={(user) => {
+          setCurrentUser(user);
+          navigateTo("/citizen-dashboard");
+        }}
+        onGoToAdminLogin={openAdminLogin}
+        onGoToAuthorityLogin={openAuthorityLogin}
+      />
+    );
+  }
 
+  if (currentPath === "/admin-login") {
+    if (currentUser?.role === "admin") {
+      return (
+        <AdminDashboard
+          user={currentUser}
+          onBack={() => navigateTo("/")}
+          onLogout={handleLogout}
+          onUserUpdate={handleUserUpdate}
+        />
+      );
+    }
+    if (currentUser) {
+      return renderBlockedScreen(
+        "Access Denied — Admin Portal Restricted",
+        "Your current account is not an Administrator account. Citizen and officer accounts cannot access Admin Login."
+      );
+    }
+    return (
+      <AdminLogin
+        onBack={() => navigateTo("/")}
+        onAuthSuccess={(user) => {
+          setCurrentUser(user);
+          navigateTo("/admin-dashboard");
+        }}
+        onGoToCitizenLogin={() => openCitizenLogin("login")}
+        onGoToAuthorityLogin={openAuthorityLogin}
+      />
+    );
+  }
+
+  if (currentPath === "/authority-login") {
     if (currentUser?.role === "field_officer" || currentUser?.role === "officer") {
       return (
         <FieldOfficerDashboard
           user={currentUser}
-          onBack={() => setShowDashboard(false)}
+          onBack={() => navigateTo("/")}
           onLogout={handleLogout}
           onUserUpdate={handleUserUpdate}
         />
       );
     }
-
     if (currentUser?.role === "senior_officer") {
       return (
         <SeniorOfficerDashboard
           user={currentUser}
-          onBack={() => setShowDashboard(false)}
+          onBack={() => navigateTo("/")}
           onLogout={handleLogout}
           onUserUpdate={handleUserUpdate}
         />
       );
     }
-
     if (currentUser?.role === "district_authority") {
       return (
         <DistrictAuthorityDashboard
           user={currentUser}
-          onBack={() => setShowDashboard(false)}
+          onBack={() => navigateTo("/")}
           onLogout={handleLogout}
           onUserUpdate={handleUserUpdate}
         />
       );
     }
-
+    if (currentUser) {
+      return renderBlockedScreen(
+        "Authority Login Restricted",
+        "You are signed in as a Citizen or Administrator. Please open your assigned dashboard or sign out first."
+      );
+    }
     return (
-      <div style={{ padding: "40px", textAlign: "center" }}>
-        <h2>Unauthorized Access</h2>
-        <p>Your account role is not recognized for dashboard access.</p>
-        <div style={{ display: "flex", gap: "12px", justifyContent: "center", marginTop: "16px" }}>
-          <button className="button button-outline" onClick={() => setShowDashboard(false)}>
-            Back to Home
-          </button>
-          <button className="button button-primary" onClick={handleLogout}>
-            Sign Out
-          </button>
-        </div>
-      </div>
+      <Auth
+        onBack={() => navigateTo("/")}
+        onAuthSuccess={(user) => {
+          setCurrentUser(user);
+          navigateTo(getDashboardPathForRole(user.role));
+        }}
+        onGoToCitizenLogin={() => openCitizenLogin("login")}
+        onGoToAdminLogin={openAdminLogin}
+      />
+    );
+  }
+
+  if (currentPath === "/citizen-dashboard") {
+    if (!currentUser) {
+      return (
+        <CitizenLogin
+          notice="Please sign in with your citizen account to access the Citizen Dashboard."
+          onBack={() => navigateTo("/")}
+          onAuthSuccess={(user) => {
+            setCurrentUser(user);
+            navigateTo("/citizen-dashboard", { replace: true });
+          }}
+          onGoToAdminLogin={openAdminLogin}
+          onGoToAuthorityLogin={openAuthorityLogin}
+        />
+      );
+    }
+    if (currentUser.role !== "citizen") {
+      return renderBlockedScreen(
+        "Access Denied — Citizen Portal Restricted",
+        "Administrator and authority accounts cannot open the Citizen Dashboard directly."
+      );
+    }
+    return (
+      <Dashboard
+        user={currentUser}
+        onBack={() => navigateTo("/")}
+        onLogout={handleLogout}
+        onUserUpdate={handleUserUpdate}
+      />
+    );
+  }
+
+  if (currentPath === "/admin-dashboard") {
+    if (!currentUser) {
+      return (
+        <AdminLogin
+          notice="Please sign in with an Administrator account to access the Admin Dashboard."
+          onBack={() => navigateTo("/")}
+          onAuthSuccess={(user) => {
+            setCurrentUser(user);
+            navigateTo("/admin-dashboard", { replace: true });
+          }}
+          onGoToCitizenLogin={() => openCitizenLogin("login")}
+          onGoToAuthorityLogin={openAuthorityLogin}
+        />
+      );
+    }
+    if (currentUser.role !== "admin") {
+      return renderBlockedScreen(
+        "Access Denied — Admin Portal Restricted",
+        "Citizen and officer accounts are not authorized to access the Platform Admin Dashboard."
+      );
+    }
+    return (
+      <AdminDashboard
+        user={currentUser}
+        onBack={() => navigateTo("/")}
+        onLogout={handleLogout}
+        onUserUpdate={handleUserUpdate}
+      />
+    );
+  }
+
+  if (currentPath === "/officer-dashboard") {
+    if (!currentUser) {
+      return (
+        <Auth
+          notice="Please sign in with your Field Officer account to open the Field Officer Console."
+          onBack={() => navigateTo("/")}
+          onAuthSuccess={(user) => {
+            setCurrentUser(user);
+            navigateTo(getDashboardPathForRole(user.role), { replace: true });
+          }}
+          onGoToCitizenLogin={() => openCitizenLogin("login")}
+          onGoToAdminLogin={openAdminLogin}
+        />
+      );
+    }
+    if (!["officer", "field_officer"].includes(currentUser.role)) {
+      return renderBlockedScreen(
+        "Access Denied — Field Officer Console",
+        "Only assigned Field Officer accounts can access this workspace."
+      );
+    }
+    return (
+      <FieldOfficerDashboard
+        user={currentUser}
+        onBack={() => navigateTo("/")}
+        onLogout={handleLogout}
+        onUserUpdate={handleUserUpdate}
+      />
+    );
+  }
+
+  if (currentPath === "/senior-dashboard") {
+    if (!currentUser) {
+      return (
+        <Auth
+          notice="Please sign in with your Senior Officer account to open the Senior Officer Portal."
+          onBack={() => navigateTo("/")}
+          onAuthSuccess={(user) => {
+            setCurrentUser(user);
+            navigateTo(getDashboardPathForRole(user.role), { replace: true });
+          }}
+          onGoToCitizenLogin={() => openCitizenLogin("login")}
+          onGoToAdminLogin={openAdminLogin}
+        />
+      );
+    }
+    if (currentUser.role !== "senior_officer") {
+      return renderBlockedScreen(
+        "Access Denied — Senior Officer Portal",
+        "Only Senior Officer accounts can access this workspace."
+      );
+    }
+    return (
+      <SeniorOfficerDashboard
+        user={currentUser}
+        onBack={() => navigateTo("/")}
+        onLogout={handleLogout}
+        onUserUpdate={handleUserUpdate}
+      />
+    );
+  }
+
+  if (currentPath === "/district-dashboard") {
+    if (!currentUser) {
+      return (
+        <Auth
+          notice="Please sign in with your District Authority account to open the District Command Center."
+          onBack={() => navigateTo("/")}
+          onAuthSuccess={(user) => {
+            setCurrentUser(user);
+            navigateTo(getDashboardPathForRole(user.role), { replace: true });
+          }}
+          onGoToCitizenLogin={() => openCitizenLogin("login")}
+          onGoToAdminLogin={openAdminLogin}
+        />
+      );
+    }
+    if (currentUser.role !== "district_authority") {
+      return renderBlockedScreen(
+        "Access Denied — District Authority Portal",
+        "Only District Authority accounts can access this workspace."
+      );
+    }
+    return (
+      <DistrictAuthorityDashboard
+        user={currentUser}
+        onBack={() => navigateTo("/")}
+        onLogout={handleLogout}
+        onUserUpdate={handleUserUpdate}
+      />
     );
   }
   const scrollTo = (id) => {
@@ -318,10 +602,7 @@ function App() {
                 <>
                   <button
                     className="button button-primary"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setShowDashboard(true);
-                    }}
+                    onClick={() => navigateTo(getDashboardPathForRole(currentUser.role))}
                   >
                     Dashboard <ArrowRight size={16} />
                   </button>
@@ -339,21 +620,15 @@ function App() {
                 <>
                   <button
                     className="button button-primary"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setShowAuth(true);
-                    }}
+                    onClick={() => openCitizenLogin("login")}
                   >
-                    Get Started <ArrowRight size={16} />
+                    Citizen Login <ArrowRight size={16} />
                   </button>
                   <button
                     className="button button-outline"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setShowAuth(true);
-                    }}
+                    onClick={openAdminLogin}
                   >
-                    Login
+                    Admin Login
                   </button>
                 </>
               )}
@@ -373,7 +648,7 @@ function App() {
 
                 <button
                   className="button button-primary"
-                  onClick={() => setShowDashboard(true)}
+                  onClick={() => navigateTo(getDashboardPathForRole(currentUser.role))}
                 >
                   Dashboard <ArrowRight size={16} />
                 </button>
@@ -381,17 +656,17 @@ function App() {
             ) : (
               <>
                 <button
-                  className="button button-outline"
-                  onClick={() => setShowAuth(true)}
+                  className="button button-primary"
+                  onClick={() => openCitizenLogin("login")}
                 >
-                  Login
+                  Citizen Login <ArrowRight size={16} />
                 </button>
 
                 <button
-                  className="button button-primary"
-                  onClick={() => setShowAuth(true)}
+                  className="button button-outline"
+                  onClick={openAdminLogin}
                 >
-                  Get Started <ArrowRight size={16} />
+                  Admin Login
                 </button>
               </>
             )}
@@ -710,15 +985,42 @@ function App() {
             <div className="portal-actions">
               <button
                 className="button button-primary"
-                onClick={() => setShowAuth(true)}
+                onClick={() => openCitizenLogin("login")}
               >
-                Create an account
+                Citizen Login <ArrowRight size={16} />
               </button>
-              <button className="button button-outline button-large" onClick={() => setShowAuth(true)}>
-                Sign in <ChevronRight size={17} />
+              <button
+                className="button button-outline button-large"
+                onClick={() => openCitizenLogin("register")}
+              >
+                Citizen Register
+              </button>
+              <button
+                className="button button-outline button-large"
+                onClick={openAdminLogin}
+              >
+                Admin Login <ChevronRight size={17} />
               </button>
             </div>
-            <span className="portal-help"><CircleHelp size={15} /> Need help? Citizen support coming soon.</span>
+            <span className="portal-help">
+              <CircleHelp size={15} /> Department or District Officer?{" "}
+              <button
+                type="button"
+                onClick={openAuthorityLogin}
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  color: "#5C49E6",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  textDecoration: "underline",
+                  padding: 0,
+                  font: "inherit",
+                }}
+              >
+                Authority / Officer Login
+              </button>
+            </span>
           </div>
         </section>
       </main>
@@ -740,10 +1042,11 @@ function App() {
             <button onClick={() => scrollTo("how-it-works")}>How it works</button>
           </div>
           <div className="footer-links">
-            <strong>Citizen services</strong>
-            <button onClick={() => scrollTo("portal")}>Raise a complaint</button>
+            <strong>Portals</strong>
+            <button onClick={() => openCitizenLogin("login")}>Citizen Login</button>
+            <button onClick={openAdminLogin}>Admin Login</button>
+            <button onClick={openAuthorityLogin}>Authority Login</button>
             <button onClick={() => scrollTo("track")}>Track complaint</button>
-            <button onClick={() => scrollTo("portal")}>Login / Register</button>
           </div>
         </div>
         <div className="section-container footer-bottom">

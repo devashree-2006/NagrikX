@@ -138,7 +138,7 @@ exports.register = async (req, res) => {
 // LOGIN
 exports.login = async (req, res) => {
   try {
-    const { email, password } = req.body || {};
+    const { email, password, portal } = req.body || {};
 
     if (
       typeof email !== "string" ||
@@ -149,6 +149,18 @@ exports.login = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Email and password are required."
+      });
+    }
+
+    const normalizedPortal =
+      typeof portal === "string" ? portal.trim().toLowerCase() : "";
+    if (
+      normalizedPortal &&
+      !["citizen", "admin", "authority"].includes(normalizedPortal)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid login portal specified."
       });
     }
 
@@ -176,6 +188,41 @@ exports.login = async (req, res) => {
       return res.status(401).json({
         success: false,
         message: "Invalid email or password."
+      });
+    }
+
+    if (normalizedPortal === "citizen" && user.role !== "citizen") {
+      return res.status(403).json({
+        success: false,
+        message:
+          user.role === "admin"
+            ? "Administrator accounts cannot sign in through Citizen Login. Please use the Admin Login page."
+            : "Authority accounts cannot sign in through Citizen Login. Please use the Authority Login page."
+      });
+    }
+
+    if (normalizedPortal === "admin" && user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message:
+          user.role === "citizen"
+            ? "Citizen accounts cannot sign in through Admin Login. Please use the Citizen Login page."
+            : "Access denied. Only Platform Administrator accounts can sign in through Admin Login."
+      });
+    }
+
+    if (
+      normalizedPortal === "authority" &&
+      !["officer", "field_officer", "senior_officer", "district_authority"].includes(
+        user.role
+      )
+    ) {
+      return res.status(403).json({
+        success: false,
+        message:
+          user.role === "admin"
+            ? "Administrator accounts must sign in through the Admin Login page."
+            : "Citizen accounts must sign in through the Citizen Login page."
       });
     }
 

@@ -1901,7 +1901,17 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
                 </div>
               )}
 
-              <div className="admin-form-actions">
+              <div className="admin-form-actions" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+                {onLogout && (
+                  <button
+                    type="button"
+                    className="admin-secondary-btn"
+                    onClick={onLogout}
+                  >
+                    <LogOut size={15} />
+                    Sign Out
+                  </button>
+                )}
                 <button type="submit" className="admin-primary-btn" disabled={savingPassword}>
                   <KeyRound size={15} />
                   {savingPassword ? "Updating..." : "Update Password"}
@@ -1985,13 +1995,6 @@ function AdminDashboard({ user, onBack, onLogout, onUserUpdate }) {
             <LogOut size={18} />
             <span>Back to Home</span>
           </button>
-
-          {onLogout && (
-            <button className="admin-nav-link" onClick={onLogout}>
-              <LogOut size={18} />
-              <span>Sign Out</span>
-            </button>
-          )}
         </div>
       </aside>
 

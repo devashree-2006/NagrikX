@@ -284,3 +284,58 @@
     font-size: 22px;
   }
 }
+
+.auth-page.admin-auth-page {
+  background:
+    radial-gradient(circle at 18% 18%, rgba(76, 52, 196, 0.2), transparent 38%),
+    radial-gradient(circle at 85% 82%, rgba(30, 64, 175, 0.16), transparent 36%),
+    #F3F1FC;
+}
+
+.admin-auth-logo {
+  background: linear-gradient(135deg, #2B1E68, #5C49E6);
+}
+
+.admin-auth-card {
+  border-color: rgba(92, 73, 230, 0.28);
+}
+
+.admin-auth-eyebrow {
+  color: #4834B8;
+}
+
+.admin-auth-submit {
+  background: linear-gradient(120deg, #2B1E68, #5C49E6);
+}
+
+.auth-info {
+  color: #362B7A;
+  background: #F4F1FF;
+  border: 1px solid #D7CEFB;
+}
+
+.auth-alt-links {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid #EAE6FA;
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.auth-alt-links button {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: #5C49E6;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.auth-alt-links button:hover {
+  color: #2B1E68;
+  text-decoration: underline;
+}
