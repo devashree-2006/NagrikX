@@ -2553,12 +2553,6 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
             <LogOut size={18} />
             <span>Back to Home</span>
           </button>
-          {onLogout && (
-            <button className="sidebar-link" onClick={onLogout}>
-              <LogOut size={18} />
-              <span>Sign Out</span>
-            </button>
-          )}
         </div>
       </aside>
 
