@@ -232,6 +232,7 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
     enabled: false,
     contactedVia: "call",
   });
+  const [copiedContactField, setCopiedContactField] = useState("");
   const [rewardsSummary, setRewardsSummary] = useState(null);
   const [loadingRewards, setLoadingRewards] = useState(false);
   const [voucherBusy, setVoucherBusy] = useState(false);
@@ -545,27 +546,51 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
     }));
   };
 
-  const buildAuthorityMailtoHref = (contact) => {
-    if (!contact?.email) return "#";
+  const buildAuthorityDraftFields = (contact) => {
     const loc =
       formState.location.trim() ||
       formState.administrativeArea.trim() ||
-      contact.administrativeArea ||
-      contact.locality ||
+      contact?.administrativeArea ||
+      contact?.locality ||
       "Civic Jurisdiction";
-    const subject = `${contact.department || formState.department || "Civic"} Grievance — ${loc}`;
-    const bodyLines = [
-      `Dear ${contact.name}${contact.designation ? ` (${contact.designation})` : ""},`,
+    const subject = `${contact?.department || formState.department || "Civic"} Grievance — ${loc}`;
+    const body = [
+      `Dear ${contact?.name || "Authority"}${contact?.designation ? ` (${contact.designation})` : ""},`,
       "",
-      `I am reporting an issue under ${contact.department || formState.department}.`,
+      `I am reporting an issue under ${contact?.department || formState.department}.`,
       `Location: ${loc}`,
       formState.title.trim() ? `Issue Summary: ${formState.title.trim()}` : "",
       formState.description.trim() ? `Details: ${formState.description.trim()}` : "",
       "",
       "Please assist or inspect at the earliest convenience.",
       `Reported by: ${user?.name || "Citizen"}`,
-    ].filter(Boolean);
-    return `mailto:${contact.email.trim()}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyLines.join("\n"))}`;
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return { subject, body };
+  };
+
+  const buildAuthorityMailtoHref = (contact) => {
+    if (!contact?.email) return "#";
+    const { subject, body } = buildAuthorityDraftFields(contact);
+    return `mailto:${contact.email.trim()}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  };
+
+  const buildAuthorityGmailHref = (contact) => {
+    if (!contact?.email) return "#";
+    const { subject, body } = buildAuthorityDraftFields(contact);
+    return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(contact.email.trim())}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  };
+
+  const handleCopyContact = async (label, value) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(String(value));
+      setCopiedContactField(label);
+      setTimeout(() => setCopiedContactField(""), 2200);
+    } catch {
+      setCopiedContactField("");
+    }
   };
 
   const handleAnalyzeDraft = async () => {
@@ -1959,23 +1984,53 @@ function Dashboard({ user, onBack, onLogout, onUserUpdate }) {
 
                   <div className="nx-contact-actions">
                     {contactLookup.contact.phone && (
-                      <a
-                        className="dash-secondary-btn nx-contact-btn"
-                        href={
-                          contactLookup.contact.telUri ||
-                          `tel:${contactLookup.contact.phone}`
-                        }
-                      >
-                        <Phone size={15} /> Call Authority ({contactLookup.contact.phone})
-                      </a>
+                      <>
+                        <a
+                          className="dash-secondary-btn nx-contact-btn"
+                          href={
+                            contactLookup.contact.telUri ||
+                            `tel:${contactLookup.contact.phone}`
+                          }
+                        >
+                          <Phone size={15} /> Call Authority ({contactLookup.contact.phone})
+                        </a>
+                        <button
+                          type="button"
+                          className="dash-secondary-btn"
+                          onClick={() =>
+                            handleCopyContact("phone", contactLookup.contact.phone)
+                          }
+                        >
+                          {copiedContactField === "phone" ? "Phone Copied" : "Copy Number"}
+                        </button>
+                      </>
                     )}
                     {contactLookup.contact.email && (
-                      <a
-                        className="dash-secondary-btn nx-contact-btn"
-                        href={buildAuthorityMailtoHref(contactLookup.contact)}
-                      >
-                        <Mail size={15} /> Email Authority ({contactLookup.contact.email})
-                      </a>
+                      <>
+                        <a
+                          className="dash-secondary-btn nx-contact-btn"
+                          href={buildAuthorityMailtoHref(contactLookup.contact)}
+                        >
+                          <Mail size={15} /> Email Authority ({contactLookup.contact.email})
+                        </a>
+                        <a
+                          className="dash-secondary-btn nx-contact-btn"
+                          href={buildAuthorityGmailHref(contactLookup.contact)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <ExternalLink size={14} /> Open in Gmail
+                        </a>
+                        <button
+                          type="button"
+                          className="dash-secondary-btn"
+                          onClick={() =>
+                            handleCopyContact("email", contactLookup.contact.email)
+                          }
+                        >
+                          {copiedContactField === "email" ? "Email Copied" : "Copy Email"}
+                        </button>
+                      </>
                     )}
                   </div>
 

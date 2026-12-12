@@ -1176,7 +1176,7 @@ const lookupNearestAuthorityContact = async (req, res) => {
     const isJurisdictionMatch =
       !hasLocationCriteria ||
       best.textMatches > 0 ||
-      (best.distanceKm !== null && best.distanceKm <= 35) ||
+      (best.distanceKm !== null && best.distanceKm <= 80) ||
       /^all(\s+areas)?$/i.test(String(best.administrativeArea || "").trim());
 
     if (!isJurisdictionMatch) {

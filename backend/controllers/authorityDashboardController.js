@@ -436,6 +436,12 @@ const addFieldProgress = async (req, res) => {
       notificationType: "status_updated",
       deduplicationKey: `progress:${complaint._id}:${complaint.inspectionNotes.length}`,
       actionRoute: "My Complaints",
+      preferenceKey: "emailStatusUpdates",
+      emailConfig: {
+        subject: `[NagrikX] Progress Update — ${complaint.complaintId}`,
+        heading: "Inspection Progress Update",
+        summary: `An assigned officer recorded a progress update for your complaint ${complaint.complaintId} ("${complaint.title}"). Log in to NagrikX to view the latest timeline.`,
+      },
     });
     const updated = await populateComplaint(Complaint.findById(complaint._id));
 
@@ -713,6 +719,11 @@ const escalateFieldComplaint = async (req, res) => {
       deduplicationKey: `fld_esc_cit:${complaint._id}:L${complaint.escalationLevel}`,
       actionRoute: "My Complaints",
       preferenceKey: "emailEscalations",
+      emailConfig: {
+        subject: `[NagrikX] Complaint Escalated — ${complaint.complaintId}`,
+        heading: "Complaint Escalated to Supervising Authorities",
+        summary: `Your complaint ${complaint.complaintId} ("${complaint.title}") has been escalated to supervising authorities for priority attention.`,
+      },
     });
     const updated = await populateComplaint(Complaint.findById(complaint._id));
 
@@ -1274,6 +1285,11 @@ const escalateSeniorComplaint = async (req, res) => {
       deduplicationKey: `snr_esc_cit:${complaint._id}:L${complaint.escalationLevel}`,
       actionRoute: "My Complaints",
       preferenceKey: "emailEscalations",
+      emailConfig: {
+        subject: `[NagrikX] District Escalation — ${complaint.complaintId}`,
+        heading: "Complaint Escalated to District Authority",
+        summary: `Your complaint ${complaint.complaintId} ("${complaint.title}") has been escalated to the District Authority for urgent oversight.`,
+      },
     });
     const updated = await populateComplaint(Complaint.findById(complaint._id));
 
